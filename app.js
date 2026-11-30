@@ -5180,7 +5180,9 @@ document.addEventListener('keydown', function (e) {
 var ETIQUETA_REFERENCIA = 'Ref. facturación:';     // la misma que sello_referencia.py
 var LADO_PDF_VIAJE = 1700;                  // puntos del lado largo de cada hoja (se lee e imprime bien y pesa poco)
 var CALIDAD_PDF_VIAJE = 0.8;
-var HOJAS_MAXIMAS_VIAJE = 60;
+var HOJAS_MAXIMAS_VIAJE = 60;               // tope de hojas de TODO el viaje: se comprueba antes de dibujar cada archivo
+var BYTES_MAXIMOS_PAPEL_VIAJE = 30e6;       // un archivo más grande no se abre (el almacén admite 25 MB por archivo)
+var PUNTOS_MAXIMOS_FOTO_VIAJE = 80e6;       // una foto con más puntos que estos no se abre (protege la memoria del navegador)
 var REFERENCIA_PARA_NOMBRE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,23}$/;      // solo así se usa como nombre del archivo
 function referenciaDelViaje(papeles) {
   for (var i = 0; i < papeles.length; i++) { var r = texto(papeles[i].referencia_facturacion).replace(/\s+/g, ' ').trim(); if (r) return r.slice(0, 24); }
@@ -5231,32 +5233,42 @@ function pdfDeHojas(hojas) {
   return new Blob(trozos, { type: 'application/pdf' });
 }
 // Las hojas (dibujos) de un archivo original: un PDF, hoja a hoja; una foto, una sola. Giradas como se dejaron en el visor.
-async function dibujosDelArchivo(datos, nombre) {
+// (revisión de seguridad, 30-nov-2026) Nunca se tienen todas las hojas en memoria: cada una se entrega con conCadaHoja() nada
+// más dibujarla, y ANTES de dibujar ninguna se mira que el archivo quepa en lo que queda del tope del viaje (quedan). Un PDF
+// de cientos de páginas (puede llegar por correo de cualquiera) se rechaza sin abrir ni una hoja. Devuelve cuántas ha entregado.
+async function dibujosDelArchivo(datos, nombre, quedan, conCadaHoja) {
   var giro = 0; try { giro = (Number(localStorage.getItem(claveDelGiro(nombre))) || 0) % 360; } catch (e) { giro = 0; }
   if (/\.pdf$/i.test(nombre)) {
     // (isEvalSupported: false es obligatorio en cada apertura: pdf.js 3.11 tiene un fallo conocido que solo eso tapa)
-    var pdfjs = await prepararPdf(), doc = await pdfjs.getDocument({ data: new Uint8Array(await datos.arrayBuffer()), isEvalSupported: false }).promise, salida = [];
+    var pdfjs = await prepararPdf(), doc = await pdfjs.getDocument({ data: new Uint8Array(await datos.arrayBuffer()), isEvalSupported: false }).promise;
     try {
+      if (doc.numPages > quedan) throw new Error('tiene ' + doc.numPages + ' páginas y el PDF del viaje admite ' + HOJAS_MAXIMAS_VIAJE + ' hojas en total');
       for (var n = 1; n <= doc.numPages; n++) {
         var pagina = await doc.getPage(n), base = pagina.getViewport({ scale: 1, rotation: (pagina.rotate + giro) % 360 });
         var v = pagina.getViewport({ scale: LADO_PDF_VIAJE / Math.max(base.width, base.height), rotation: (pagina.rotate + giro) % 360 });
         var c = lienzo(v.width, v.height), g = c.getContext('2d');
         g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
         await pagina.render({ canvasContext: g, viewport: v }).promise;
-        salida.push(c);
+        await conCadaHoja(c);
+        c.width = c.height = 1;                                  // suelta la memoria de la hoja ya entregada
+        if (pagina.cleanup) pagina.cleanup();
       }
+      return doc.numPages;
     } finally { try { doc.destroy(); } catch (e) { /* ya cerrado */ } }
-    return salida;
   }
   if (!/\.(jpe?g|png|webp|gif|bmp)$/i.test(nombre)) throw new Error('no es un PDF ni una foto');
+  if (quedan < 1) throw new Error('el PDF del viaje admite ' + HOJAS_MAXIMAS_VIAJE + ' hojas en total');
   var url = URL.createObjectURL(datos);
   try {
     var foto = await new Promise(function (bien, mal) { var im = new Image(); im.onload = function () { bien(im); }; im.onerror = function () { mal(new Error('la foto no se puede abrir')); }; im.src = url; });
+    if (foto.naturalWidth * foto.naturalHeight > PUNTOS_MAXIMOS_FOTO_VIAJE) throw new Error('la foto es demasiado grande');
     var escala = Math.min(1, LADO_PDF_VIAJE / Math.max(foto.naturalWidth, foto.naturalHeight)), w = foto.naturalWidth * escala, a = foto.naturalHeight * escala;
     var tumbada = giro === 90 || giro === 270, lz = lienzo(tumbada ? a : w, tumbada ? w : a), gg = lz.getContext('2d');
     gg.fillStyle = '#fff'; gg.fillRect(0, 0, lz.width, lz.height);
     gg.translate(lz.width / 2, lz.height / 2); gg.rotate(giro * Math.PI / 180); gg.drawImage(foto, -w / 2, -a / 2, w, a);
-    return [lz];
+    await conCadaHoja(lz);
+    lz.width = lz.height = 1;
+    return 1;
   } finally { URL.revokeObjectURL(url); }
 }
 // Hace y descarga el PDF de un viaje. papeles: el que se factura y los que van con él (filas de albaranes). progreso(texto).
@@ -5271,14 +5283,9 @@ async function descargarPdfDelViaje(empresa, papeles, progreso) {
     await rpc('panel_registrar_acceso_archivo', { p_id: id, p_tipo: 'original', p_accion: 'Descargar documento' });     // (solo el Administrador; queda en el historial)
     var r = await sb.storage.from('documentos').download(archivo.ruta);
     if (r.error) throw new Error('No se ha podido descargar el archivo del albarán ' + id + '.');
-    var dibujos;
-    try { dibujos = await dibujosDelArchivo(r.data, archivo.nombre); }
+    if (r.data && r.data.size > BYTES_MAXIMOS_PAPEL_VIAJE) throw new Error('El archivo del albarán ' + id + ' pesa demasiado para meterlo en el PDF del viaje.');
+    try { await dibujosDelArchivo(r.data, archivo.nombre, HOJAS_MAXIMAS_VIAJE - hojas.length, async function (dibujo) { hojas.push(await hojaParaElViaje(dibujo, referencia)); }); }
     catch (e) { throw new Error('El archivo del albarán ' + id + ' no se puede meter en el PDF (' + (e && e.message || 'no se puede abrir') + ').'); }
-    for (var k = 0; k < dibujos.length; k++) {
-      if (hojas.length >= HOJAS_MAXIMAS_VIAJE) throw new Error('Este viaje tiene más de ' + HOJAS_MAXIMAS_VIAJE + ' hojas: es demasiado para un solo PDF.');
-      hojas.push(await hojaParaElViaje(dibujos[k], referencia));
-      dibujos[k].width = dibujos[k].height = 1;                // suelta la memoria de la hoja ya copiada
-    }
   }
   if (!hojas.length) throw new Error('No hay ninguna hoja que poner en el PDF.');
   var nombre = (REFERENCIA_PARA_NOMBRE.test(referencia) ? referencia : 'viaje_' + papeles[0].id_doc) + '.pdf';
