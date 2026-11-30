@@ -470,6 +470,7 @@ function nombreSentido(tabla, sentido) {
 
 // Consulta de facturas o albaranes con los mismos filtros que la pantalla.
 // f = { tabla, empresa ('' = todas), sentido ('emitidos' / 'recibidos' / '' = todos), filtro, buscar, periodo }
+var SIN_CLIENTE = '__sin';                   // valor del filtro «Sin cliente» (no puede ser el nombre de ninguno: lleva guiones bajos delante)
 function consultaLista(f) {
   var tabla = f.tabla, campo = tabla === 'facturas' ? 'estado' : 'estado_factura';
   var q = sb.from(tabla).select('*', { count: 'exact' });
@@ -484,18 +485,22 @@ function consultaLista(f) {
   else if (f.filtro) q = q.eq(campo, f.filtro);
   // Las órdenes de carga no son albaranes: en la lista normal no salen (tienen su filtro). Al buscar sí, para encontrarlas por su número.
   if (tabla === 'albaranes' && f.filtro === 'Activos' && !limpiarBusqueda(f.buscar || '')) q = q.or('clase.is.null,clase.neq.orden_carga');
+  // (30-nov-2026, petición de la persona) Albaranes por el cliente que encarga el porte (casilla Cliente); '__sin' = los que no lo tienen
+  if (tabla === 'albaranes' && f.cliente) q = f.cliente === SIN_CLIENTE ? q.or('cliente.is.null,cliente.eq.""') : q.eq('cliente', f.cliente);
   var rango = rangoPeriodo(f.periodo);
   if (rango) q = q.gte('fecha', rango[0]).lt('fecha', rango[1]);
   var b = limpiarBusqueda(f.buscar || '');
   if (b) {
     var cols = tabla === 'facturas' ? ['id_doc', 'num_factura', 'nombre', 'nif', 'matricula', 'concepto', 'observaciones', 'albaranes']
-                                    : ['id_doc', 'num_albaran', 'nombre', 'nif', 'matricula', 'concepto', 'observaciones', 'num_factura', 'origen', 'destino', 'referencias'];
+                                    : ['id_doc', 'num_albaran', 'nombre', 'nif', 'matricula', 'concepto', 'observaciones', 'num_factura', 'origen', 'destino', 'referencias',
+                                       'cliente', 'referencia_facturacion'];     // (30-nov-2026) también por el cliente y por la referencia del viaje
     q = q.or(cols.map(function (c) { return c + '.ilike.%' + b + '%'; }).join(','));
   }
   return q.order('fecha', { ascending: false, nullsFirst: false }).order('empresa').order('id_doc', { ascending: false });
 }
 function filtrosPantalla() {
-  return { tabla: S.vista, empresa: S.todasEmpresas ? '' : S.empresa, sentido: S.sentido, filtro: S.filtro, buscar: S.buscar, periodo: S.periodo };
+  return { tabla: S.vista, empresa: S.todasEmpresas ? '' : S.empresa, sentido: S.sentido, filtro: S.filtro, buscar: S.buscar, periodo: S.periodo,
+    cliente: S.vista === 'albaranes' ? S.cliente || '' : '' };
 }
 
 async function leerTodo(f, progreso) {
@@ -762,11 +767,12 @@ function irA(vista) {
   clearTimeout(temporizadorBusqueda);
   // (23-nov-2026, accesibilidad) al llegar a la sección nueva, el foco va a su título (el lector dice dónde se está)
   S.focoPendiente = null; S.enfocarTitulo = true; S.firmaDatos = null;
-  S.vista = vista; S.buscar = ''; S.filtro = ['facturas', 'albaranes'].indexOf(vista) >= 0 ? 'Activos' : ''; S.pagina = 1; S.motivo = ''; S.marcados = {}; pintarMenu(); cargar(true);
+  S.vista = vista; S.buscar = ''; S.cliente = ''; S.filtro = ['facturas', 'albaranes'].indexOf(vista) >= 0 ? 'Activos' : ''; S.pagina = 1; S.motivo = ''; S.marcados = {}; pintarMenu(); cargar(true);
   window.scrollTo(0, 0);
 }
 function pintarCabecera(ini) {
   var u = ini.usuario || {}, s = ini.servicio || {};
+  var btnBuscar = document.getElementById('btnBuscar'); if (btnBuscar) btnBuscar.hidden = false;      // (30-nov-2026) el buscador general, ya con sesión
   EMPRESAS = ini.empresas.map(function (e) { return e.nombre; });
   if (EMPRESAS.indexOf(S.empresa) < 0) S.empresa = EMPRESAS[0] || null;
   S.rol = u.rol; S.usuario = u; S.secciones = ini.misSecciones || null;
@@ -920,7 +926,7 @@ window.addEventListener('storage', function (e) {
 // foco esté en los filtros (sin esto, el cambio no se veía hasta el refresco siguiente)
 function cargar(mostrarCargando, conservarBarra, forzar) {
   if (S.denegado || !S.rol && S.vista !== 'inicio') return;
-  var solicitud = { numero: ++secuenciaCarga, vista: S.vista, empresa: S.empresa, todasEmpresas: !!S.todasEmpresas, sentido: S.sentido, carpeta: S.carpeta, mes: S.mes, pagina: S.pagina, buscar: S.buscar, filtro: S.filtro, periodo: S.periodo, periodoComb: S.periodoComb, periodoTck: S.periodoTck, estadoTck: S.estadoTck,
+  var solicitud = { numero: ++secuenciaCarga, vista: S.vista, empresa: S.empresa, todasEmpresas: !!S.todasEmpresas, sentido: S.sentido, carpeta: S.carpeta, mes: S.mes, pagina: S.pagina, buscar: S.buscar, filtro: S.filtro, periodo: S.periodo, cliente: S.cliente || '', periodoComb: S.periodoComb, periodoTck: S.periodoTck, estadoTck: S.estadoTck,
     periodoHis: S.periodoHis, tipoHis: S.tipoHis, usuarioHis: S.usuarioHis, empresaHis: S.empresaHis, todoPor: S.todoPor, todoDias: S.todoDias };
   var vista = document.getElementById('vista');
   if (mostrarCargando) {
@@ -990,7 +996,8 @@ function firmaDatos(solicitud, d) {
 function limpiarBusqueda(q) { return q.replace(/[,()"'\\%*]/g, ' ').trim().slice(0, 100); }
 function cargarTabla(s) {
   var desde = (s.pagina - 1) * 50;
-  var f = { tabla: s.vista, empresa: s.todasEmpresas ? '' : s.empresa, sentido: s.sentido, filtro: s.filtro, buscar: s.buscar, periodo: s.periodo };
+  var f = { tabla: s.vista, empresa: s.todasEmpresas ? '' : s.empresa, sentido: s.sentido, filtro: s.filtro, buscar: s.buscar, periodo: s.periodo,
+    cliente: s.vista === 'albaranes' ? s.cliente || '' : '' };
   function cuenta(sentido) {               // cuántos hay de cada lado con los demás filtros iguales
     return consulta(consultaLista(Object.assign({}, f, { sentido: sentido })).range(0, 0)).then(function (r) { return r.count || 0; });
   }
@@ -1442,7 +1449,7 @@ function barraFiltros(v, d, opcionesEstado) {
       clearTimeout(temporizadorBusqueda); S.todasEmpresas = e === null; if (e !== null) S.empresa = e; S.pagina = 1; cargar(true);
     } }, e || 'Todas');
   }));
-  var buscar = h('input', { id: 'busquedaTabla', type: 'search', maxlength: '100', 'aria-label': 'Buscar', 'data-foco': 'buscar', placeholder: 'Buscar número, nombre, NIF, matrícula…' });
+  var buscar = h('input', { id: 'busquedaTabla', type: 'search', maxlength: '100', 'aria-label': 'Buscar', 'data-foco': 'buscar', placeholder: S.vista === 'albaranes' ? 'Buscar número, referencia, cliente, nombre, matrícula…' : 'Buscar número, nombre, NIF, matrícula…' });
   buscar.value = S.buscar;
   buscar.addEventListener('input', function () { S.buscar = buscar.value; S.pagina = 1; ++secuenciaCarga; clearTimeout(temporizadorBusqueda); temporizadorBusqueda = setTimeout(function () { cargar(true, true); }, 350); });
   var estado = h('select', { 'aria-label': 'Estado', 'data-foco': 'sel-estado' }, opcionesEstado.map(function (o) { return h('option', { value: o[0] }, o[1]); }));
@@ -1451,8 +1458,23 @@ function barraFiltros(v, d, opcionesEstado) {
   var periodo = h('select', { 'aria-label': 'Fecha', 'data-foco': 'sel-fecha' }, PERIODOS.map(function (o) { return h('option', { value: o[0] }, o[1]); }));
   periodo.value = S.periodo;
   periodo.addEventListener('change', function () { clearTimeout(temporizadorBusqueda); S.periodo = periodo.value; S.pagina = 1; cargar(true, true); });
-  var limpiar = h('button', { type: 'button', class: 'boton enlace suelto', hidden: !(S.buscar || S.periodo || S.filtro !== 'Activos') ? 'hidden' : null, onclick: function () {
-    S.buscar = ''; S.periodo = ''; S.filtro = 'Activos'; S.pagina = 1; S.focoPendiente = 'buscar'; cargar(true);    // (23-nov-2026, accesibilidad) el botón desaparece: el foco va a la búsqueda
+  // (30-nov-2026, petición de la persona) Albaranes: filtro por el cliente que encarga el porte. La lista de clientes es la
+  // misma que se ofrece al subir (los de la configuración y los ya usados); llega enseguida y se añade al desplegable.
+  var cliente = null;
+  if (S.vista === 'albaranes') {
+    var selCliente = h('select', { 'aria-label': 'Cliente que encarga el porte', 'data-foco': 'sel-cliente' },
+      [h('option', { value: '' }, 'Todos'), h('option', { value: SIN_CLIENTE }, 'Sin cliente')]);
+    var ponerClientes = function (lista) {
+      lista.forEach(function (c) { if (![].some.call(selCliente.options, function (o) { return o.value === c; })) selCliente.insertBefore(h('option', { value: c }, c), selCliente.lastChild); });
+      selCliente.value = S.cliente || '';
+    };
+    ponerClientes(S.cliente && S.cliente !== SIN_CLIENTE ? [S.cliente] : []);
+    pedirClientesSubida().then(ponerClientes);
+    selCliente.addEventListener('change', function () { clearTimeout(temporizadorBusqueda); S.cliente = selCliente.value; S.pagina = 1; cargar(true, true); });
+    cliente = h('label', { class: 'campo-corto' }, ['Cliente', selCliente]);
+  }
+  var limpiar = h('button', { type: 'button', class: 'boton enlace suelto', hidden: !(S.buscar || S.periodo || S.cliente || S.filtro !== 'Activos') ? 'hidden' : null, onclick: function () {
+    S.buscar = ''; S.periodo = ''; S.cliente = ''; S.filtro = 'Activos'; S.pagina = 1; S.focoPendiente = 'buscar'; cargar(true);    // (23-nov-2026, accesibilidad) el botón desaparece: el foco va a la búsqueda
   } }, 'Quitar filtros');
   var tablaVista = S.vista, cuentas = d.cuentas || {};
   var sentidos = h('div', { class: 'segmentos sentidos', role: 'group', 'aria-label': 'Emitidas o recibidas' }, SENTIDOS.map(function (o) {
@@ -1463,9 +1485,10 @@ function barraFiltros(v, d, opcionesEstado) {
     } }, nombreSentido(tablaVista, o[0]) + (cuentas[o[0]] === undefined ? '' : ' (' + cuentas[o[0]] + ')'));
   }));
   v.appendChild(h('div', { class: 'herramientas' }, [
-    h('div', { class: 'fila-herramientas' }, [sentidos]),
+    h('div', { class: 'fila-herramientas' }, [sentidos, h('span', { class: 'sub consejos' },
+      (MINIATURAS ? 'Deja el ratón sobre una miniatura para verla en grande · barra espaciadora: vista rápida · ' : '') + 'Ctrl+K: buscar en todo')]),
     h('div', { class: 'fila-herramientas' }, [empresas, botonExcelLista(d)]),
-    h('div', { class: 'fila-herramientas' }, [buscar, h('label', { class: 'campo-corto' }, ['Estado', estado]), h('label', { class: 'campo-corto' }, ['Fecha', periodo]), limpiar,
+    h('div', { class: 'fila-herramientas' }, [buscar, h('label', { class: 'campo-corto' }, ['Estado', estado]), h('label', { class: 'campo-corto' }, ['Fecha', periodo]), cliente, limpiar,
       h('span', { class: 'contador', id: 'contador' })])]));
   var sinTipo = (cuentas[''] || 0) - (cuentas.recibidos || 0) - (cuentas.emitidos || 0);
   if (sinTipo > 0) v.appendChild(h('p', { class: 'sub' }, sinTipo + (tablaVista === 'facturas' ? ' factura(s)' : ' albarán(es)') +
@@ -1605,11 +1628,7 @@ function desplegarPack(pill, abrir) {
     if (porMirar(a)) cosas.push(h('span', { class: 'pill aviso' }, 'Por revisar'));
     if (a !== p.f && puedeSubir()) cosas.push(h('button', { type: 'button', class: 'boton enlace', title: 'Vuelve a ser un albarán aparte', onclick: function (e) {
       e.stopPropagation();
-      confirmar('¿Sacar este papel del pack?\n\nVolverá a ser un albarán aparte, que espera su propia factura.', { si: 'Sacarlo del pack' }).then(function (si) {
-        if (!si) return;
-        rpc('panel_soltar_albaran', { p_empresa: p.f.empresa, p_id: a.id_doc }).then(function () { avisoBreve('Albarán ' + a.id_doc + ' suelto del pack'); cargar(false, true, true); })
-          .catch(function (err) { avisoBreve(mensajeError(err), 'aviso'); });
-      });
+      moverEnPack(p.f.empresa, a.id_doc, '', p.f.id_doc);
     } }, 'Sacar del pack'));
     return h('li', {}, cosas);
   }
@@ -1617,6 +1636,18 @@ function desplegarPack(pill, abrir) {
     [linea(p.f, 'El que se factura:')].concat(p.anexos.map(function (a) { return linea(a, 'Va con él:'); })));
   var fila = h('tr', { class: 'papeles-pack', role: 'row' }, h('td', { colspan: String(tr.cells.length), role: 'cell' }, lista));
   tr.parentNode.insertBefore(fila, tr.nextSibling); ponerMiniaturas(fila);
+}
+// Mete un albarán en un pack (principal = el ID del que se factura) o lo saca (principal = ''). Sin pregunta previa: el aviso
+// lleva «Deshacer», que lo devuelve a donde estaba (antes = el principal que tenía, o '' si iba suelto). Las dos cosas usan las
+// funciones del servidor de siempre (panel_juntar_albaran / panel_soltar_albaran), que comprueban el rol y lo apuntan todo.
+function moverEnPack(empresa, id, principal, antes, esDeshacer) {
+  var hecho = principal ? rpc('panel_juntar_albaran', { p_empresa: empresa, p_id: id, p_principal: principal }) : rpc('panel_soltar_albaran', { p_empresa: empresa, p_id: id });
+  return hecho.then(function () {
+    if (principal) PACKS_ABIERTOS[empresa + '|' + principal] = true;
+    var dicho = (esDeshacer ? 'Deshecho: ' : '') + 'Albarán ' + id + (principal ? ' va ahora con ' + principal : ' suelto del pack');
+    avisoBreve(dicho, null, esDeshacer ? null : { texto: 'Deshacer', hacer: function () { moverEnPack(empresa, id, antes, principal, true); } });
+    cargar(false, true, true);
+  }).catch(function (err) { avisoBreve(mensajeError(err), 'aviso'); });
 }
 // Tras pintar la lista de albaranes: vuelve a abrir lo que estaba desplegado, teclas → ← y agarres para arrastrar
 function prepararPacksDeLaLista(contenedor, filas) {
@@ -1652,14 +1683,7 @@ function prepararPacksDeLaLista(contenedor, filas) {
       if (!admite()) return;
       e.preventDefault(); tr.classList.remove('soltar-aqui');
       var origen = ARRASTRADO, destino = f.estado === 'Anexo' && f.va_con ? f.va_con : f.id_doc;
-      confirmar('¿Van juntos?\n\n«' + nombreDocumento('albaranes', origen) + '» pasará a ser un papel del pack de «' + nombreDocumento('albaranes', f) +
-        '». Se podrá sacar después con «Sacar del pack».', { si: 'Van juntos' }).then(function (si) {
-        if (!si) return;
-        rpc('panel_juntar_albaran', { p_empresa: f.empresa, p_id: origen.id_doc, p_principal: destino }).then(function () {
-          PACKS_ABIERTOS[f.empresa + '|' + destino] = true;
-          avisoBreve('Albarán ' + origen.id_doc + ' va ahora con ' + destino); cargar(false, true, true);
-        }).catch(function (err) { avisoBreve(mensajeError(err), 'aviso'); });
-      });
+      moverEnPack(f.empresa, origen.id_doc, destino, origen.estado === 'Anexo' ? origen.va_con || '' : '');
     });
   });
 }
@@ -2915,6 +2939,7 @@ function crearVisor(visor, url, nombre, aparte) {
     zoom = nuevo; colocar();
     zona.scrollLeft = fx * zona.scrollWidth - px; zona.scrollTop = fy * zona.scrollHeight - py;
     pintarLuego();
+    if (este.alCambiarZoom) este.alCambiarZoom(zoom);
   }
   // Girar: solo cambia cómo se ve aquí (el archivo guardado no se toca) y se recuerda en este navegador
   function girar(grados) {
@@ -2969,7 +2994,9 @@ function crearVisor(visor, url, nombre, aparte) {
   var este = { cerrar: function () {
     vivo = false; clearTimeout(temporizador); if (observador) observador.disconnect();
     if (pdf) { try { var fin = pdf.destroy(); if (fin && fin.catch) fin.catch(function () {}); } catch (e) { /* ya estaba cerrado */ } pdf = null; }
-  } };
+  },
+    // (30-nov-2026) para «Comparar»: la zona que se desplaza, el tamaño actual y cómo ponerle otro desde fuera
+    zona: zona, zoom: function () { return zoom; }, ponerZoom: function (z) { cambiarZoom(z); }, alCambiarZoom: null };
   if (!aparte) visorAbierto = este;
   if (observador) observador.observe(zona);
   zona.addEventListener('scroll', pintarLuego);
@@ -4064,15 +4091,40 @@ function abrirComparacion(op) {
         sinVista(doc.visor, 'Abriendo…');
         rpc('panel_registrar_acceso_archivo', { p_id: doc.id, p_tipo: tipo, p_accion: 'Ver documento' }).then(function () { return urlFirmada(archivo.ruta); }).then(function (url) {
           if (comparacion !== mia) return;
-          var v = crearVisor(doc.visor, url, archivo.nombre, true); if (v) visores.push(v);
+          var v = crearVisor(doc.visor, url, archivo.nombre, true); if (v) { visores.push(v); enlazarVisores(); }
         }).catch(function () { sinVista(doc.visor); });
       })(archivo);
     }).catch(function () { sinVista(doc.visor); });
   }
   var este = Object.assign({}, op.este), otro = Object.assign({}, op.otro);
+  // (30-nov-2026, petición de la persona: «poder comparar mejor») Los dos documentos se mueven y se amplían A LA VEZ: al
+  // desplazar o cambiar el tamaño de uno, el otro va al mismo sitio (en proporción, por si no miden lo mismo). Se puede
+  // quitar con la casilla y se recuerda en este navegador. No cambia nada del documento: es solo cómo se ve.
+  var juntos = h('input', { type: 'checkbox', id: 'compararJuntos' });
+  try { juntos.checked = localStorage.getItem('mcd-comparar-juntos') !== '0'; } catch (e) { juntos.checked = true; }
+  juntos.addEventListener('change', function () { try { localStorage.setItem('mcd-comparar-juntos', juntos.checked ? '1' : '0'); } catch (e) { /* sin almacenamiento */ } });
+  var cajaJuntos = h('label', { class: 'comparar-juntos', for: 'compararJuntos' }, [juntos, ' Mover y ampliar los dos documentos a la vez']);
+  var enlazados = false;
+  function enlazarVisores() {
+    if (enlazados || visores.length < 2) return;
+    enlazados = true;
+    function par(x, y) {
+      x.zona.addEventListener('scroll', function () {
+        if (!juntos.checked || Date.now() - (x.zona._movidaPorLaOtra || 0) < 150) return;     // (no devolverle el movimiento a la que lo empezó)
+        var fx = x.zona.scrollLeft / Math.max(1, x.zona.scrollWidth - x.zona.clientWidth), fy = x.zona.scrollTop / Math.max(1, x.zona.scrollHeight - x.zona.clientHeight);
+        y.zona._movidaPorLaOtra = Date.now();
+        y.zona.scrollLeft = fx * Math.max(0, y.zona.scrollWidth - y.zona.clientWidth); y.zona.scrollTop = fy * Math.max(0, y.zona.scrollHeight - y.zona.clientHeight);
+      });
+      x.alCambiarZoom = function (z) {
+        if (!juntos.checked || Math.abs(y.zoom() - z) < 0.001) return;
+        y.zona._movidaPorLaOtra = Date.now(); y.ponerZoom(z);
+      };
+    }
+    par(visores[0], visores[1]); par(visores[1], visores[0]);
+  }
   var vista = h('section', { class: 'comparar-docs', 'aria-label': 'Comparar ' + este.id + ' con ' + otro.id }, [
     h('div', { class: 'comparar-cab' }, [h('div', { class: 'comparar-titulo' }, [volver, atras, pregunta]), motivo, acciones, aviso]),
-    datos, h('div', { class: 'comparar-columnas' }, [columna(este, otro, 'Este'), columna(otro, este, 'El otro')])]);
+    datos, cajaJuntos, h('div', { class: 'comparar-columnas' }, [columna(este, otro, 'Este'), columna(otro, este, 'El otro')])]);
   if (r) preguntar();
   mia.soltar = function () {
     visores.forEach(function (v) { v.cerrar(); }); visores = [];
@@ -4647,18 +4699,25 @@ function existe(archivo) {
 // con el texto (a menudo no se leía). Ahora: lo lee la región viva fija (anunciar), se queda 8 s como mínimo, no se va
 // mientras el ratón está encima o tiene el foco, tiene «Cerrar aviso» y los «Ojo…» llevan el punto amarillo.
 var SEGUNDOS_AVISO = 8;
-function avisoBreve(texto, tipo) {
+// deshacer (30-nov-2026, petición de la persona: «Deshacer» tras una acción, como en el correo): { texto, hacer } añade al aviso
+// un botón que llama a hacer(); el aviso con botón dura más para dar tiempo a pulsarlo.
+function avisoBreve(texto, tipo, deshacer) {
   var viejo = document.getElementById('avisoBreve'); if (viejo) { if (viejo.__parar) viejo.__parar(); viejo.remove(); }
   var esAviso = tipo === 'aviso' || /^Ojo/.test(String(texto || '')), temporizador = null, encima = false;
   var cerrar = h('button', { type: 'button', class: 'aviso-cerrar', 'aria-label': 'Cerrar aviso', title: 'Cerrar aviso', onclick: function () { quitar(true); } }, '×');
-  var aviso = h('div', { id: 'avisoBreve', class: 'aviso-flotante' }, [h('span', { class: 'punto ' + (esAviso ? 'aviso' : 'ok'), 'aria-hidden': 'true' }), h('span', { class: 'aviso-texto' }, texto), cerrar]);
+  var aviso = h('div', { id: 'avisoBreve', class: 'aviso-flotante' }, [h('span', { class: 'punto ' + (esAviso ? 'aviso' : 'ok'), 'aria-hidden': 'true' }), h('span', { class: 'aviso-texto' }, texto), null, cerrar]);
+  var conDeshacer = !!(deshacer && typeof deshacer.hacer === 'function');
+  if (conDeshacer) {
+    var botonDeshacer = h('button', { type: 'button', class: 'boton enlace aviso-deshacer', onclick: function () { botonDeshacer.disabled = true; quitar(true); deshacer.hacer(); } }, deshacer.texto || 'Deshacer');
+    aviso.insertBefore(botonDeshacer, cerrar);
+  }
   function quitar(ahora) {
     clearTimeout(temporizador); if (!aviso.isConnected) return;
     var teniaFoco = aviso.contains(document.activeElement);
     if (ahora) aviso.remove(); else { aviso.classList.add('saliendo'); setTimeout(function () { aviso.remove(); }, 400); }
     if (teniaFoco && focoPerdido() && document.getElementById('modal').classList.contains('abierto')) { var c = document.querySelector('#caja .cerrar-modal'); if (c) c.focus(); }
   }
-  function programar() { clearTimeout(temporizador); temporizador = setTimeout(function () { if (!encima) quitar(false); }, SEGUNDOS_AVISO * 1000); }
+  function programar() { clearTimeout(temporizador); temporizador = setTimeout(function () { if (!encima) quitar(false); }, SEGUNDOS_AVISO * (conDeshacer ? 2500 : 1000)); }
   aviso.__parar = function () { clearTimeout(temporizador); };
   aviso.addEventListener('mouseenter', function () { encima = true; clearTimeout(temporizador); });
   aviso.addEventListener('mouseleave', function () { encima = aviso.contains(document.activeElement); if (!encima) programar(); });
@@ -4958,3 +5017,148 @@ setInterval(function () {
   var escribiendo = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (S.rol && !S.denegado && !document.getElementById('modal').classList.contains('abierto') && !escribiendo && !document.hidden) cargar(false);
 }, 30000);
+
+// =====================================================================
+// VISTA RÁPIDA Y BUSCADOR GENERAL (30-nov-2026, petición de la persona: «que todo sea mucho más intuitivo», «funciones que
+// faciliten el trabajo»). Ideas de programas conocidos: la vista rápida del explorador de archivos (barra espaciadora) y el
+// buscador de «ir a…» (Ctrl+K) de los programas de correo y de tareas.
+//   - VISTA RÁPIDA: con el ratón sobre una fila, la barra espaciadora enseña en grande la vista previa de la COPIA TACHADA
+//     (la misma imagen que al dejar el ratón sobre la miniatura; nunca el original, así que no se apunta como «Ver
+//     documento»). Flechas: otro documento. Intro: abre su ficha. Esc o barra: cierra. Solo actúa si el ratón se acaba de
+//     mover sobre la fila: quien usa solo el teclado sigue activando los botones con la barra, como siempre.
+//   - BUSCADOR: Ctrl+K (o el botón «Buscar» de arriba) busca a la vez en albaranes, facturas y tickets por número,
+//     referencia del viaje, cliente, empresa, matrícula… y abre el documento. Solo busca en las secciones que la persona ve.
+//     Lo que se escribe solo va al servidor como filtro de la consulta (igual que el buscador de cada lista).
+// =====================================================================
+var filaBajoElRaton = null, ultimoRatonEnFila = 0, capaRapida = null, capaBuscador = null;
+function apuntarFila(e) { var tr = e.target && e.target.closest ? e.target.closest('tr.abrible') : null; if (tr) { filaBajoElRaton = tr; ultimoRatonEnFila = Date.now(); } }
+document.addEventListener('mouseover', apuntarFila); document.addEventListener('mousemove', apuntarFila);
+// La dirección (firmada, de una hora) de la vista previa mediana de un documento, o null si no la tiene. Se recuerda.
+function urlVistaPrevia(huella) {
+  if (!huella || !HUELLA_MINI.test(huella)) return Promise.resolve(null);
+  var v = VISTAS_PREVIAS[huella], ahora = Date.now();
+  if (v && v.hasta > ahora) return Promise.resolve(v.url || null);
+  return sb.storage.from('documentos').createSignedUrl('vistas/' + huella + '.webp', 3600).then(function (x) {
+    if (x.error || !x.data || !x.data.signedUrl) { VISTAS_PREVIAS[huella] = { no: true, hasta: ahora + 5 * 60000 }; return null; }
+    VISTAS_PREVIAS[huella] = { url: x.data.signedUrl, hasta: ahora + 50 * 60000 }; return x.data.signedUrl;
+  }).catch(function () { VISTAS_PREVIAS[huella] = { no: true, hasta: ahora + 5 * 60000 }; return null; });
+}
+function cerrarVistaRapida() {
+  if (!capaRapida) return;
+  var c = capaRapida; capaRapida = null; c.remove();
+  if (c._antes && c._antes.focus && c._antes.isConnected) c._antes.focus();
+}
+function vistaRapida(tr) {
+  cerrarVistaRapida(); esconderMiniGrande();
+  var filas = filasDelCamino(), i = filas.indexOf(tr), turno = 0;
+  if (i < 0) { filas = [tr]; i = 0; }
+  var img = h('img', { alt: '', hidden: 'hidden' }), titulo = h('p', { class: 'rapida-titulo', id: 'tituloRapida' }), nota = h('p', { class: 'sub', role: 'status' });
+  var capa = h('div', { id: 'vistaRapida', class: 'capa-rapida', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tituloRapida', tabindex: '-1' },
+    h('div', { class: 'rapida-caja' }, [titulo, img, nota, h('p', { class: 'sub rapida-teclas' }, '↑ ↓ otro documento · Intro: abrir su ficha · Esc o barra espaciadora: cerrar')]));
+  function mostrar(k) {
+    i = k; var f = filas[i], boton = f.querySelector('.abrir-fila'), caja = f.querySelector('.mini'), mio = ++turno;
+    titulo.textContent = (boton ? boton.getAttribute('aria-label') || '' : '').replace(/^Abrir /, '') + '  (' + (i + 1) + ' de ' + filas.length + ')';
+    img.hidden = true; img.classList.remove('pequena'); nota.textContent = 'Abriendo…';
+    f.scrollIntoView({ block: 'nearest' });
+    urlVistaPrevia(caja && HUELLAS_VISTAS[caja.getAttribute('data-id')]).then(function (url) {
+      if (mio !== turno || capaRapida !== capa) return;
+      if (!url) {
+        var mini = caja && caja.querySelector('img');
+        if (mini) { img.src = mini.src; img.classList.add('pequena'); img.hidden = false; }
+        nota.textContent = 'Este documento todavía no tiene vista previa grande. Pulsa Intro para abrir su ficha.'; return;
+      }
+      img.onload = function () { if (mio === turno) { img.hidden = false; nota.textContent = ''; } };
+      img.onerror = function () { if (mio === turno) nota.textContent = 'No se ha podido cargar la vista previa. Pulsa Intro para abrir su ficha.'; };
+      img.src = url;
+    });
+  }
+  capa._mover = function (paso) { if (filas[i + paso]) mostrar(i + paso); };
+  capa._abrir = function () { var f = filas[i], b = f.querySelector('.abrir-fila'); cerrarVistaRapida(); if (b) b.click(); };
+  capa._antes = document.activeElement;
+  capa.addEventListener('click', cerrarVistaRapida);
+  capaRapida = capa; document.body.appendChild(capa); capa.focus(); mostrar(i);
+}
+function cerrarBuscador() {
+  if (!capaBuscador) return;
+  var c = capaBuscador; capaBuscador = null; c.remove();
+  if (c._antes && c._antes.focus && c._antes.isConnected) c._antes.focus();
+}
+var COLUMNAS_BUSCADOR = {
+  albaranes: ['id_doc', 'num_albaran', 'nombre', 'cliente', 'referencia_facturacion', 'referencias', 'destino', 'origen', 'matricula', 'num_factura'],
+  facturas: ['id_doc', 'num_factura', 'nombre', 'nif', 'concepto', 'matricula', 'albaranes'],
+  tickets: ['id_doc', 'comercio', 'numero', 'matricula', 'concepto']
+};
+var POR_TIPO_BUSCADOR = 8;                  // como mucho, estos de cada tipo (los más recientes)
+function abrirBuscador() {
+  if (capaBuscador || !S.rol || S.denegado) return;
+  cerrarVistaRapida(); esconderMiniGrande();
+  var campo = h('input', { type: 'search', id: 'campoBuscador', maxlength: '100', autocomplete: 'off', 'aria-label': 'Buscar en todos los documentos',
+    placeholder: 'Número, referencia del viaje, cliente, empresa, matrícula…' });
+  var estado = h('p', { class: 'sub', role: 'status' }, 'Escribe al menos 2 letras o cifras.');
+  var lista = h('ul', { class: 'lista-pack buscador-lista' });
+  var capa = h('div', { id: 'buscadorGeneral', class: 'capa-rapida buscador', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tituloBuscador' },
+    h('div', { class: 'rapida-caja buscador-caja' }, [h('h2', { id: 'tituloBuscador' }, 'Buscar un documento'), campo, estado, lista,
+      h('p', { class: 'sub rapida-teclas' }, '↑ ↓ para moverte · Intro para abrir · Esc para cerrar')]));
+  var turno = 0, temporizador = null;
+  function buscar() {
+    var b = limpiarBusqueda(campo.value), mio = ++turno;
+    lista.textContent = '';
+    if (b.length < 2) { estado.textContent = 'Escribe al menos 2 letras o cifras.'; return; }
+    estado.textContent = 'Buscando…';
+    function en(tabla) {
+      if (!seccionVisible(tabla)) return Promise.resolve([]);
+      return consulta(sb.from(tabla).select('*').or(COLUMNAS_BUSCADOR[tabla].map(function (c) { return c + '.ilike.%' + b + '%'; }).join(','))
+        .order('fecha', { ascending: false, nullsFirst: false }).limit(POR_TIPO_BUSCADOR + 4)).then(function (r) {
+        return (r.data || []).filter(VIVO).slice(0, POR_TIPO_BUSCADOR).map(function (f) { return { hoja: tabla, fila: f }; });
+      }, function () { return []; });
+    }
+    Promise.all([en('albaranes'), en('facturas'), en('tickets')]).then(function (rs) {
+      if (mio !== turno || capaBuscador !== capa) return;
+      var todos = rs[0].concat(rs[1], rs[2]), lleno = rs.some(function (x) { return x.length >= POR_TIPO_BUSCADOR; });
+      estado.textContent = !todos.length ? 'No se ha encontrado nada con «' + b + '».'
+        : todos.length + (todos.length === 1 ? ' documento' : ' documentos') + (lleno ? ' (los más recientes de cada tipo; escribe más para afinar)' : '');
+      todos.forEach(function (x) {
+        lista.appendChild(h('li', {}, h('button', { type: 'button', class: 'boton enlace enlace-doc buscador-resultado', onclick: function () {
+          cerrarBuscador(); abrirDocumento(x.fila.id_doc, x.hoja, x.fila.empresa);
+        } }, [cajaMiniatura(x.hoja, x.fila.id_doc, x.hoja === 'tickets' ? x.fila.hash_sha256 : null), etiquetaDocumento(x.hoja, x.fila, x.fila.id_doc)])));
+      });
+      ponerMiniaturas(lista);
+    });
+  }
+  campo.addEventListener('input', function () { clearTimeout(temporizador); temporizador = setTimeout(buscar, 300); });
+  capa.addEventListener('mousedown', function (e) { if (e.target === capa) cerrarBuscador(); });
+  capa.addEventListener('keydown', function (e) {
+    var botones = [].slice.call(lista.querySelectorAll('button')), i = botones.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); (botones[i + 1] || botones[0] || campo).focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? botones[i - 1] : campo).focus(); }
+    else if (e.key === 'Enter' && document.activeElement === campo) { e.preventDefault(); if (botones[0]) botones[0].click(); }
+    else if (e.key === 'Tab') {                                   // el foco no se sale de la ventana del buscador
+      var el = [campo].concat(botones), primero = el[0], ultimo = el[el.length - 1];
+      if (e.shiftKey && document.activeElement === primero) { e.preventDefault(); ultimo.focus(); } else if (!e.shiftKey && document.activeElement === ultimo) { e.preventDefault(); primero.focus(); }
+    }
+  });
+  capa._antes = document.activeElement;
+  capaBuscador = capa; document.body.appendChild(capa); campo.focus();
+}
+document.addEventListener('keydown', function (e) {
+  if (capaRapida) {
+    var hecho = true;
+    if (e.key === 'Escape' || e.key === ' ') cerrarVistaRapida();
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') capaRapida._mover(1);
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') capaRapida._mover(-1);
+    else if (e.key === 'Enter') capaRapida._abrir();
+    else if (e.key !== 'Tab') hecho = false;
+    if (hecho) { e.preventDefault(); e.stopPropagation(); }
+    return;
+  }
+  if (capaBuscador) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cerrarBuscador(); } return; }
+  if (preguntaAbierta || !S.rol || S.denegado) return;
+  var conFicha = document.getElementById('modal').classList.contains('abierto');
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); if (!conFicha) abrirBuscador(); return; }
+  if (conFicha) return;
+  if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && filaBajoElRaton && filaBajoElRaton.isConnected && Date.now() - ultimoRatonEnFila < 4000
+      && filaBajoElRaton.matches(':hover') && !(e.target && e.target.closest && e.target.closest('input,textarea,select,[contenteditable]'))) {
+    e.preventDefault(); e.stopPropagation(); vistaRapida(filaBajoElRaton);
+  }
+}, true);
+(function () { var b = document.getElementById('btnBuscar'); if (b) b.addEventListener('click', abrirBuscador); })();

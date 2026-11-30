@@ -281,6 +281,23 @@
   .fila-elegir { display:flex; align-items:center; gap:var(--e1); flex-wrap:wrap; }
   .fila-elegir .comparar-boton { font-size:.85em; padding:2px 8px; }
   .mini img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:top; background:#fff; }
+  header #btnBuscar { background:transparent; color:var(--asfalto-texto); border-color:rgba(255,255,255,.28); min-height:36px; padding:4px 12px; }
+  header #btnBuscar:hover { background:var(--asfalto-2); } header #btnBuscar kbd { margin-left:var(--e1); font:inherit; font-size:var(--t-xs); opacity:.75; border:1px solid rgba(255,255,255,.28); border-radius:4px; padding:0 4px; }
+  @media (max-width:700px) { header #btnBuscar kbd { display:none; } }
+  @media (max-width:560px) { header #btnBuscar { display:none; } }   /* en el móvil no cabe en la cabecera (se salía por la derecha): queda el buscador de cada lista */
+  .consejos { margin:0 0 0 auto; font-size:var(--t-xs); text-align:right; }
+  .capa-rapida { position:fixed; inset:0; z-index:45; display:flex; align-items:center; justify-content:center; padding:var(--e2); background:rgba(10,14,20,.62); }
+  .capa-rapida.buscador { align-items:flex-start; padding-top:10vh; }
+  .rapida-caja { background:var(--panel); border-radius:var(--radio); box-shadow:var(--sombra-alta); padding:var(--e2); max-width:min(92vw, 900px); max-height:92vh; display:flex; flex-direction:column; gap:var(--e1); overflow:auto; }
+  .rapida-caja img { max-width:100%; max-height:74vh; object-fit:contain; align-self:center; border:1px solid var(--borde); background:#fff; } .rapida-caja img.pequena { width:160px; }
+  .rapida-titulo { margin:0; font-weight:700; } .rapida-teclas { margin:0; text-align:center; }
+  .buscador-caja { width:min(92vw, 640px); } .buscador-caja h2 { margin:0; font-size:var(--t-l); } .buscador-caja input { width:100%; }
+  .buscador-lista { margin:0; max-height:52vh; overflow:auto; } .buscador-lista li { display:block; } .buscador-resultado { display:flex; align-items:center; justify-content:flex-start; width:100%; text-align:left; padding:6px; border-radius:var(--radio-s); } .buscador-resultado .nombre-doc { flex:1; min-width:0; text-align:left; }
+  .buscador-resultado:hover, .buscador-resultado:focus { background:var(--marca-suave); }
+  .comparar-juntos { display:inline-flex; align-items:center; gap:var(--e1); font-size:var(--t-s); color:var(--suave); margin:var(--e1) 0; cursor:pointer; }
+  /* (30-nov-2026) La barra de acciones de «Por revisar» se queda a la vista al bajar por la lista */
+  .barra.lote { position:sticky; top:var(--e1); z-index:6; box-shadow:var(--sombra); }
+  .aviso-deshacer { margin-left:var(--e15); font-weight:700; text-decoration:underline; text-underline-offset:3px; }
   #miniGrande.vista { max-width:none; max-height:none; height:auto; }
   tr.papeles-pack > td { background:var(--marca-suave); padding:var(--e15) var(--e2) var(--e2) calc(var(--e2) + 46px); } tr.papeles-pack .papeles-del-pack { margin:0; }
   .desplegar-pack { cursor:pointer; } .desplegar-pack:hover { text-decoration:underline; }
@@ -603,6 +620,7 @@
 <header>
   <div class="logo"><img src="logo.svg" alt="MCD"><span>Gestión documental</span></div>
   <span id="estadoServicio" class="pill" hidden>Servicio…</span>
+  <button class="boton" id="btnBuscar" type="button" hidden title="Buscar en todos los documentos (Ctrl+K)">Buscar <kbd>Ctrl K</kbd></button>
   <div class="usuario" id="usuario"></div>
 </header>
 <nav id="menu" aria-label="Secciones del panel"></nav>
@@ -619,6 +637,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js" integrity="sha384-GFr3yTh5lJznCbZfpTtXnwboFsxqtTQoeTZCRHhE0579KrRmlCzen5AA8ohaB5ug" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=v41476fa"></script>
+<script src="app.js?v=ve192856"></script>
 </body>
 </html>
