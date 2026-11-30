@@ -294,7 +294,11 @@ function nombreDocumento(hoja, f, sinTipo) {
   var p = [];
   if (hoja === 'facturas' || hoja === 'albaranes') {
     var fac = hoja === 'facturas', tipo = texto(fac ? f.tipo_factura : f.tipo_albaran), numero = corto(fac ? f.num_factura : f.num_albaran, 20);
-    p.push(corto(f.nombre, 28) || (/^Emitid/.test(tipo) ? 'Cliente sin nombre' : /^Recibid/.test(tipo) ? 'Proveedor sin nombre' : 'Sin nombre'));
+    // (30-nov-2026, petición de la persona) En un albarán figura el cliente final; lo que interesa es quién encarga el porte:
+    // si se sabe (casilla Cliente), va delante y la empresa del papel detrás, entre paréntesis
+    var encarga = fac ? '' : corto(f.cliente, 20);
+    p.push(encarga ? encarga + (corto(f.nombre, 22) ? ' (' + corto(f.nombre, 22) + ')' : '')
+      : corto(f.nombre, 28) || (/^Emitid/.test(tipo) ? 'Cliente sin nombre' : /^Recibid/.test(tipo) ? 'Proveedor sin nombre' : 'Sin nombre'));
     p.push(sinTipo ? (numero ? 'nº ' + numero : 'sin número') : (fac ? 'factura ' : esOrdenDeCarga(f) ? 'orden de carga ' : 'albarán ') + (numero || 'sin número'));
     p.push(dia(f.fecha) || 'sin fecha');
     if (fac) { if (hay(f.total)) p.push(euros(f.total)); }
@@ -329,7 +333,7 @@ function tituloFicha(titulo, hoja, f) {
 // Una orden de carga se guarda con los albaranes, pero aparte (supabase/ordenes_carga.sql): no cuenta como albarán ni espera factura
 function esOrdenDeCarga(f) { return !!f && f.clase === 'orden_carga'; }
 function numeroId(id) { var m = /(\d+)\D*$/.exec(texto(id)); return m ? Number(m[1]) : 0; }
-var COLUMNAS_NOMBRE_ALBARAN = 'id_doc,num_albaran,nombre,fecha,origen,destino,importe,tipo_albaran,estado,clase';   // lo que hace falta para nombrar un albarán
+var COLUMNAS_NOMBRE_ALBARAN = 'id_doc,num_albaran,nombre,fecha,origen,destino,importe,tipo_albaran,estado,clase,cliente';   // lo que hace falta para nombrar un albarán
 // Datos mínimos de otros documentos de los que solo se tiene el ID (el principal de un pack, lo último que ha
 // llegado...). Se guardan mientras no cambie nada. Si la consulta falla, se enseña el ID y ya está.
 var DOCUMENTOS_VISTOS = {};                  // id -> { hoja, fila }
@@ -912,7 +916,9 @@ window.addEventListener('storage', function (e) {
 // ---------------------------------------------------------------------
 // Carga de datos
 // ---------------------------------------------------------------------
-function cargar(mostrarCargando, conservarBarra) {
+// forzar (30-nov-2026): tras una acción hecha en la propia lista (arrastrar a un pack, sacar de un pack) se repinta aunque el
+// foco esté en los filtros (sin esto, el cambio no se veía hasta el refresco siguiente)
+function cargar(mostrarCargando, conservarBarra, forzar) {
   if (S.denegado || !S.rol && S.vista !== 'inicio') return;
   var solicitud = { numero: ++secuenciaCarga, vista: S.vista, empresa: S.empresa, todasEmpresas: !!S.todasEmpresas, sentido: S.sentido, carpeta: S.carpeta, mes: S.mes, pagina: S.pagina, buscar: S.buscar, filtro: S.filtro, periodo: S.periodo, periodoComb: S.periodoComb, periodoTck: S.periodoTck, estadoTck: S.estadoTck,
     periodoHis: S.periodoHis, tipoHis: S.tipoHis, usuarioHis: S.usuarioHis, empresaHis: S.empresaHis, todoPor: S.todoPor, todoDias: S.todoDias };
@@ -942,7 +948,7 @@ function cargar(mostrarCargando, conservarBarra) {
   else promesa = cargarCarpeta(solicitud.carpeta);
   promesa.then(function (d) {
     if (solicitud.numero !== secuenciaCarga) return;
-    if (!mostrarCargando && ocupadoConExcel()) return;
+    if (!mostrarCargando && !forzar && ocupadoConExcel()) return;
     // (23-nov-2026, accesibilidad) El refresco automático ya no repinta si nada ha cambiado: repintar lo borra todo y el
     // lector de pantalla pierde por dónde iba leyendo. La "firma" lleva los datos, la sección con sus filtros y lo que
     // depende de la hora (servicio en marcha o parado, el día de hoy), para que un cambio de verdad siempre se vea.
@@ -1557,12 +1563,105 @@ function vFacturas(v, d) {
 function numeroOSinNumero(numero, id) {
   return numero ? numero : h('span', { class: 'nombre-doc' }, ['sin número', h('small', { class: 'id-doc' }, id)]);
 }
-function numeroConPack(f, anexos) {
+// desplegable (30-nov-2026, petición de la persona): en la lista de albaranes la etiqueta «+ 2 papeles» se puede pulsar y
+// enseña debajo de la fila los papeles del viaje, uno a uno (desplegarPack). En las demás listas es solo una etiqueta.
+function numeroConPack(f, anexos, desplegable) {
   var numero = numeroOSinNumero(f.num_albaran, f.id_doc);
   if (esOrdenDeCarga(f)) return h('span', { class: 'numero-pack' }, [numero, ' ', h('span', { class: 'pill', title: 'No es un albarán: no espera factura' }, 'Orden de carga')]);
   if (!anexos || !anexos.length) return numero;
-  return h('span', { class: 'numero-pack' }, [numero, ' ', h('span', { class: 'pill marca', title: 'Papeles que van con este albarán: ' + anexos.map(function (a) { return a.num_albaran || a.id_doc; }).join(', ') },
-    '+ ' + anexos.length + (anexos.length === 1 ? ' papel' : ' papeles'))]);
+  var cuantos = anexos.length + (anexos.length === 1 ? ' papel' : ' papeles');
+  var pill = h('span', { class: 'pill marca' + (desplegable ? ' desplegar-pack' : ''), title: (desplegable ? 'Pulsa para ver aquí debajo los papeles de este viaje. ' : '') +
+    'Papeles que van con este albarán: ' + anexos.map(function (a) { return a.num_albaran || a.id_doc; }).join(', ') }, '+ ' + cuantos);
+  if (desplegable) {
+    pill._pack = { f: f, anexos: anexos, cuantos: cuantos };
+    pill.addEventListener('click', function (e) { e.stopPropagation(); e.preventDefault(); desplegarPack(pill); });   // no abre la ficha
+  }
+  return h('span', { class: 'numero-pack' }, [numero, ' ', pill]);
+}
+// ---------------------------------------------------------------------
+// PACK DESPLEGABLE Y ARRASTRAR A UN PACK (30-nov-2026, petición de la persona: «tenerlos juntos pero como una pestaña que si
+// le das ves los papeles separados», «poder arrastrarlo dentro de packs»)
+//   - La fila del viaje se despliega (pulsando «+ 2 papeles», o con la flecha → del teclado en esa fila; ← la recoge) y
+//     enseña el albarán que se factura y cada papel que va con él. Es una fila AÑADIDA al pulsar, sin la clase «abrible»:
+//     las flechas ‹ › de las fichas y los recuentos no la cuentan. Lo desplegado se recuerda al repintarse la lista.
+//   - Arrastrar: cada fila lleva un agarre (⠿) delante; se suelta sobre otro albarán y, tras confirmarlo, va con él.
+//     Usa la misma función del servidor que el botón de la ficha (panel_juntar_albaran), que comprueba el rol y lo apunta
+//     en el historial. Con el teclado se hace desde la ficha, como siempre. Al servidor solo va el ID, nunca el nombre.
+// ---------------------------------------------------------------------
+var PACKS_ABIERTOS = {};                    // empresa|id del principal -> true (para volver a abrirlos al repintar)
+var ARRASTRADO = null;                      // la fila (el albarán) que se está arrastrando
+function desplegarPack(pill, abrir) {
+  var tr = pill.closest('tr'), p = pill._pack; if (!tr || !p) return;
+  var clave = p.f.empresa + '|' + p.f.id_doc, boton = tr.querySelector('.abrir-fila');
+  var abierta = tr.nextElementSibling && tr.nextElementSibling.classList.contains('papeles-pack') ? tr.nextElementSibling : null;
+  if (abrir === undefined) abrir = !abierta;
+  if (boton) boton.setAttribute('aria-expanded', abrir ? 'true' : 'false');
+  pill.textContent = (abrir ? '− ' : '+ ') + p.cuantos;
+  if (!abrir) { if (abierta) abierta.remove(); delete PACKS_ABIERTOS[clave]; return; }
+  PACKS_ABIERTOS[clave] = true;
+  if (abierta) return;
+  function linea(a, que) {
+    var cosas = [h('span', { class: 'sub' }, que), enlaceDocumento(a.id_doc, 'albaranes', a)];
+    if (porMirar(a)) cosas.push(h('span', { class: 'pill aviso' }, 'Por revisar'));
+    if (a !== p.f && puedeSubir()) cosas.push(h('button', { type: 'button', class: 'boton enlace', title: 'Vuelve a ser un albarán aparte', onclick: function (e) {
+      e.stopPropagation();
+      confirmar('¿Sacar este papel del pack?\n\nVolverá a ser un albarán aparte, que espera su propia factura.', { si: 'Sacarlo del pack' }).then(function (si) {
+        if (!si) return;
+        rpc('panel_soltar_albaran', { p_empresa: p.f.empresa, p_id: a.id_doc }).then(function () { avisoBreve('Albarán ' + a.id_doc + ' suelto del pack'); cargar(false, true, true); })
+          .catch(function (err) { avisoBreve(mensajeError(err), 'aviso'); });
+      });
+    } }, 'Sacar del pack'));
+    return h('li', {}, cosas);
+  }
+  var lista = h('ul', { class: 'lista-pack papeles-del-pack', 'aria-label': 'Papeles de este viaje' },
+    [linea(p.f, 'El que se factura:')].concat(p.anexos.map(function (a) { return linea(a, 'Va con él:'); })));
+  var fila = h('tr', { class: 'papeles-pack', role: 'row' }, h('td', { colspan: String(tr.cells.length), role: 'cell' }, lista));
+  tr.parentNode.insertBefore(fila, tr.nextSibling); ponerMiniaturas(fila);
+}
+// Tras pintar la lista de albaranes: vuelve a abrir lo que estaba desplegado, teclas → ← y agarres para arrastrar
+function prepararPacksDeLaLista(contenedor, filas) {
+  var porClave = {}; filas.forEach(function (f) { porClave['albaranes|' + f.id_doc] = f; });
+  [].forEach.call(contenedor.querySelectorAll('.desplegar-pack'), function (pill) {
+    var tr = pill.closest('tr'), boton = tr && tr.querySelector('.abrir-fila');
+    if (boton) {
+      boton.setAttribute('aria-expanded', 'false');
+      boton.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); desplegarPack(pill, true); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); desplegarPack(pill, false); }
+      });
+    }
+    if (PACKS_ABIERTOS[pill._pack.f.empresa + '|' + pill._pack.f.id_doc]) desplegarPack(pill, true);
+  });
+  if (!puedeSubir()) return;                                     // un Lector no junta nada: sin agarres
+  [].forEach.call(contenedor.querySelectorAll('tr.abrible'), function (tr) {
+    var f = porClave[tr._claveDoc]; if (!f || !tr.cells[0] || !VIVO(f)) return;
+    var agarre = h('span', { class: 'agarre', draggable: 'true', 'aria-hidden': 'true', title: 'Arrastra este albarán y suéltalo sobre otro para que vayan juntos' });   // (el dibujo lo pone la hoja de estilos)
+    agarre.addEventListener('click', function (e) { e.stopPropagation(); });
+    agarre.addEventListener('dragstart', function (e) {
+      ARRASTRADO = f; tr.classList.add('arrastrando'); esconderMiniGrande();
+      try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', f.id_doc); } catch (err) { /* navegadores antiguos */ }
+    });
+    agarre.addEventListener('dragend', function () {
+      ARRASTRADO = null; [].forEach.call(document.querySelectorAll('tr.arrastrando, tr.soltar-aqui'), function (x) { x.classList.remove('arrastrando', 'soltar-aqui'); });
+    });
+    tr.cells[0].insertBefore(agarre, tr.cells[0].firstChild);
+    function admite() { return ARRASTRADO && ARRASTRADO !== f && ARRASTRADO.empresa === f.empresa && !esOrdenDeCarga(f); }
+    tr.addEventListener('dragover', function (e) { if (!admite()) return; e.preventDefault(); tr.classList.add('soltar-aqui'); });
+    tr.addEventListener('dragleave', function (e) { if (!tr.contains(e.relatedTarget)) tr.classList.remove('soltar-aqui'); });
+    tr.addEventListener('drop', function (e) {
+      if (!admite()) return;
+      e.preventDefault(); tr.classList.remove('soltar-aqui');
+      var origen = ARRASTRADO, destino = f.estado === 'Anexo' && f.va_con ? f.va_con : f.id_doc;
+      confirmar('¿Van juntos?\n\n«' + nombreDocumento('albaranes', origen) + '» pasará a ser un papel del pack de «' + nombreDocumento('albaranes', f) +
+        '». Se podrá sacar después con «Sacar del pack».', { si: 'Van juntos' }).then(function (si) {
+        if (!si) return;
+        rpc('panel_juntar_albaran', { p_empresa: f.empresa, p_id: origen.id_doc, p_principal: destino }).then(function () {
+          PACKS_ABIERTOS[f.empresa + '|' + destino] = true;
+          avisoBreve('Albarán ' + origen.id_doc + ' va ahora con ' + destino); cargar(false, true, true);
+        }).catch(function (err) { avisoBreve(mensajeError(err), 'aviso'); });
+      });
+    });
+  });
 }
 function vAlbaranes(v, d) {
   barraFiltros(v, d, [['Activos', 'Todos los válidos'], ['PENDIENTE DE FACTURA', 'Esperando factura'], ['Facturado', 'Facturados'], ['Anexo', 'Anexos de un pack'], ['Orden', 'Órdenes de carga'], ['Descartado', 'Descartados'], ['Duplicado', 'Duplicados'], ['', 'Todo el historial']]);
@@ -1589,10 +1688,14 @@ function vAlbaranes(v, d) {
   }
   tabla(c, ['Nº albarán', 'Fecha', { t: quien, largo: 1 }, 'Empresa'].concat(conTipo ? ['Tipo'] : [], ['Ruta', { t: 'Importe', num: 1 }, 'Factura']), d.filas.map(function (f) {
     return { clave: f.empresa + '|' + f.id_doc, mini: { hoja: 'albaranes', id: f.id_doc }, porRevisar: porMirar(f), dia: texto(f.fecha).slice(0, 10), abrir: function () { ficha('Albarán', f, { empresa: f.empresa, hoja: 'albaranes' }); },
-      celdas: [numeroConPack(f, (d.anexos || {})[f.empresa + '|' + f.id_doc]), fecha(f.fecha), f.nombre, f.empresa].concat(conTipo ? [f.tipo_albaran || 'Sin indicar'] : [],
+      // (30-nov-2026) Primero quién encarga el porte (casilla Cliente) y, en pequeño, la empresa que figura en el papel
+      celdas: [numeroConPack(f, (d.anexos || {})[f.empresa + '|' + f.id_doc], true), fecha(f.fecha),
+        texto(f.cliente).trim() ? h('span', { title: 'Cliente que encarga el porte y, en pequeño, la empresa que figura en el papel' },
+          [h('b', {}, texto(f.cliente).trim()), f.nombre ? h('span', { class: 'id-doc' }, texto(f.nombre)) : null]) : f.nombre, f.empresa].concat(conTipo ? [f.tipo_albaran || 'Sin indicar'] : [],
         [[f.origen, f.destino].filter(Boolean).join(' → '), { t: euros(f.importe), num: 1 },
         f.factura_vinculada ? pillFactura(f) : f.estado_factura === 'PENDIENTE DE FACTURA' ? pillEsperaFactura(f) : pillVaCon(f)]) };
   }), 'Albarán');
+  prepararPacksDeLaLista(c, d.filas);            // (30-nov-2026) packs desplegables y arrastrar un albarán a otro
   if (vanCon.length) buscarDocumentos(vanCon.map(function (x) { return x[1]; }), ['albaranes']).then(function (vistos) {
     vanCon.forEach(function (x) {
       var p = vistos[x[1]]; if (!p) return;
@@ -2675,18 +2778,58 @@ var miniGrande = null;
 // (23-nov-2026) Antes solo se escondía al sacar el ratón de la miniatura. Al pulsar la fila se abre la ficha encima, la
 // miniatura desaparece sin que el navegador avise de que el ratón ha salido y la imagen grande se quedaba flotando.
 // Ahora se esconde también al pasar por cualquier otra cosa, al pulsar, con el teclado, al desplazar y al abrir una ficha.
-function esconderMiniGrande() { if (miniGrande) miniGrande.hidden = true; }
+function esconderMiniGrande() { if (miniGrande) { miniGrande.hidden = true; miniGrande._caja = null; miniGrande.classList.remove('vista'); miniGrande.style.width = ''; } }
 ['mousedown', 'keydown', 'scroll', 'wheel', 'blur'].forEach(function (ev) { window.addEventListener(ev, esconderMiniGrande, true); });
 document.addEventListener('mouseover', function (e) {
   var caja = e.target && e.target.closest ? e.target.closest('.mini') : null, img = caja && caja.querySelector('img');
   if (!img || !caja.isConnected) { esconderMiniGrande(); return; }
   if (!miniGrande) { miniGrande = h('img', { id: 'miniGrande', alt: '', 'aria-hidden': 'true' }); document.body.appendChild(miniGrande); }
+  if (miniGrande._caja === caja && !miniGrande.hidden) return;   // sigue sobre la misma: no se vuelve a empezar
   var r = caja.getBoundingClientRect();
+  miniGrande._caja = caja; miniGrande.classList.remove('vista');
   miniGrande.src = img.src; miniGrande.hidden = false;
   miniGrande.style.left = Math.max(8, Math.min(window.innerWidth - 176, r.right + 8)) + 'px';
   miniGrande.style.top = Math.max(8, Math.min(window.innerHeight - 176, r.top - 56)) + 'px';
+  vistaPreviaMediana(caja);
 });
-document.addEventListener('mouseout', function (e) { if (miniGrande && e.target && e.target.closest && e.target.closest('.mini')) miniGrande.hidden = true; });
+// (30-nov-2026, sí expreso de la persona, «la A») VISTA PREVIA MEDIANA: si el ratón se queda un momento sobre la miniatura,
+// se pide la imagen mediana de la COPIA TACHADA (vistas/<huella>.webp, la hace el servicio: miniaturas.py) y se enseña al
+// lado, grande pero sin tapar la lista (como mucho el 72 % del alto y el 46 % del ancho; no recibe el ratón). Si no existe
+// (apagadas, caducada o aún sin hacer) se queda la miniatura de siempre. No es el original: no se apunta como «Ver documento».
+var VISTAS_PREVIAS = {};                            // huella -> { url, hasta } o { no: true, hasta }
+var ESPERA_VISTA = 220;                     // milisegundos quieto antes de pedirla (no se pide al pasar de largo)
+function vistaPreviaMediana(caja) {
+  var huella = HUELLAS_VISTAS[caja.getAttribute('data-id')];
+  if (!huella || !HUELLA_MINI.test(huella)) return;
+  function sigue() { return miniGrande && !miniGrande.hidden && miniGrande._caja === caja && caja.isConnected; }
+  function poner(url) {
+    var grande = new Image();
+    grande.onload = function () {
+      if (!sigue()) return;
+      var alto = Math.min(window.innerHeight * 0.72, 760), ancho = Math.min(window.innerWidth * 0.46, 640);
+      var escala = Math.min(alto / grande.naturalHeight, ancho / grande.naturalWidth, 1), w = grande.naturalWidth * escala, a = grande.naturalHeight * escala;
+      var r = caja.getBoundingClientRect(), izquierda = r.right + 12;
+      if (izquierda + w > window.innerWidth - 8) izquierda = Math.max(8, r.left - 12 - w);       // si no cabe a la derecha, a la izquierda
+      miniGrande.classList.add('vista'); miniGrande.src = url;
+      miniGrande.style.width = Math.round(w) + 'px';
+      miniGrande.style.left = Math.round(izquierda) + 'px';
+      miniGrande.style.top = Math.round(Math.max(8, Math.min(window.innerHeight - a - 8, r.top - a / 3))) + 'px';
+    };
+    grande.onerror = function () { VISTAS_PREVIAS[huella] = { no: true, hasta: Date.now() + 5 * 60000 }; };
+    grande.src = url;
+  }
+  setTimeout(function () {
+    if (!sigue()) return;
+    var v = VISTAS_PREVIAS[huella], ahora = Date.now();
+    if (v && v.hasta > ahora) { if (v.url) poner(v.url); return; }
+    sb.storage.from('documentos').createSignedUrl('vistas/' + huella + '.webp', 3600).then(function (x) {
+      if (x.error || !x.data || !x.data.signedUrl) { VISTAS_PREVIAS[huella] = { no: true, hasta: ahora + 5 * 60000 }; return; }
+      VISTAS_PREVIAS[huella] = { url: x.data.signedUrl, hasta: ahora + 50 * 60000 };
+      if (sigue()) poner(x.data.signedUrl);
+    }).catch(function () { VISTAS_PREVIAS[huella] = { no: true, hasta: ahora + 5 * 60000 }; });
+  }, ESPERA_VISTA);
+}
+document.addEventListener('mouseout', function (e) { if (miniGrande && e.target && e.target.closest && e.target.closest('.mini') && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.mini') === e.target.closest('.mini'))) esconderMiniGrande(); });
 
 // ---------------------------------------------------------------------
 // VISOR CON ZOOM (18-nov-2026)
