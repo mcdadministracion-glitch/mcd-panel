@@ -321,7 +321,7 @@ function nombreDocumento(hoja, f, sinTipo) {
 // Nombre + ID en pequeño, como elemento (para títulos, celdas y enlaces). Sin datos, solo el ID.
 function etiquetaDocumento(hoja, f, id, sinTipo) {
   var n = nombreDocumento(hoja, f, sinTipo); id = id || (f && f.id_doc) || '';
-  return h('span', { class: 'nombre-doc' }, n ? [n, id ? h('small', { class: 'id-doc' }, id) : null] : (id || '—'));
+  return h('span', { class: 'nombre-doc', 'data-id-doc': id || null, 'data-hoja-doc': hoja || null }, n ? [n, id ? h('small', { class: 'id-doc' }, id) : null] : (id || '—'));
 }
 // "VTX-0049 (Almacenes Ejemplo · albarán 12345 · 16/11)" para preguntas y avisos, que solo admiten texto
 function idConNombre(hoja, f, id) { var n = nombreDocumento(hoja, f); return n ? id + ' (' + n + ')' : id; }
@@ -1635,8 +1635,88 @@ function desplegarPack(pill, abrir) {
   var lista = h('ul', { class: 'lista-pack papeles-del-pack', 'aria-label': 'Papeles de este viaje' },
     [linea(p.f, 'El que se factura:')].concat(p.anexos.map(function (a) { return linea(a, 'Va con él:'); })));
   var fila = h('tr', { class: 'papeles-pack', role: 'row' }, h('td', { colspan: String(tr.cells.length), role: 'cell' },
-    [lista, botonPdfDelViaje(p.f.empresa, [p.f].concat(p.anexos))]));
+    [lista, referenciaDelPack(p.f.empresa, [p.f].concat(p.anexos)), botonPdfDelViaje(p.f.empresa, [p.f].concat(p.anexos))]));
   tr.parentNode.insertBefore(fila, tr.nextSibling); ponerMiniaturas(fila);
+}
+// ---------------------------------------------------------------------
+// LA REFERENCIA DEL VIAJE ENTERO (30-nov-2026, petición de la persona: ponerla desde la lista «y que se pueda cambiar también»)
+// En el pack desplegado se pone, se cambia o se quita la referencia de facturación de TODOS sus papeles de una vez, sin abrir
+// fichas. No hay función nueva en el servidor: cada papel se guarda con panel_guardar_ficha, la misma de su ficha, que
+// comprueba el rol (Revisor o más), que nadie lo haya cambiado mientras tanto, y lo apunta papel a papel en el historial.
+// El aviso lleva «Deshacer», que devuelve a cada papel la referencia que tenía.
+// ---------------------------------------------------------------------
+var REFERENCIA_ESCRITA = /^[A-Za-z0-9][A-Za-z0-9 ._\/-]{0,23}$/;      // 24 letras o cifras como mucho (lo que cabe en el PDF del viaje)
+function referenciaDe(a) { return texto(a.referencia_facturacion).replace(/\s+/g, ' ').trim(); }
+// Guarda en cada papel la referencia que le toca (valores[i]; '' = quitarla). Devuelve en cuántos ha cambiado.
+async function guardarReferencias(empresa, papeles, valores) {
+  var cambiados = 0;
+  for (var i = 0; i < papeles.length; i++) {
+    var a = papeles[i];
+    if (referenciaDe(a) === valores[i]) continue;
+    try {
+      var r = await rpc('panel_guardar_ficha', { p_empresa: empresa, p_hoja: 'albaranes', p_id: a.id_doc, p_cambios: { referencia_facturacion: valores[i] },
+        p_esperados: { referencia_facturacion: a.referencia_facturacion === undefined ? null : a.referencia_facturacion }, p_revisar: false });
+      if (!r || r.ok !== true) throw new Error('no se ha podido confirmar el guardado');
+    } catch (e) {
+      throw new Error((cambiados ? 'La referencia se ha guardado en ' + cambiados + ' de ' + papeles.length + ' papeles. ' : '') +
+        'El albarán ' + a.id_doc + ' no se ha guardado: ' + mensajeError(e));
+    }
+    a.referencia_facturacion = valores[i] || null; cambiados++;
+  }
+  return cambiados;
+}
+function cambiarReferenciaDelViaje(empresa, papeles, valores, esDeshacer) {
+  var antes = papeles.map(referenciaDe), nueva = valores[0];
+  return guardarReferencias(empresa, papeles, valores).then(function (n) {
+    var cuantos = n === 1 ? '1 papel' : n + ' papeles';
+    var dicho = esDeshacer ? 'Deshecho: cada papel del viaje vuelve a tener la referencia que tenía'
+      : !n ? 'La referencia ya era esa: no se ha cambiado nada'
+      : nueva ? 'Referencia ' + nueva + ' puesta en ' + cuantos + ' del viaje' : 'Referencia quitada de ' + cuantos + ' del viaje';
+    avisoBreve(dicho, null, esDeshacer || !n ? null : { texto: 'Deshacer', hacer: function () { cambiarReferenciaDelViaje(empresa, papeles, antes, true).catch(function () {}); } });
+    cargar(false, true, true);
+  }, function (err) { avisoBreve(mensajeError(err), 'aviso'); cargar(false, true, true); throw err; });
+}
+// La línea «Referencia de facturación del viaje: 722457  Cambiar» del pack desplegado (o «Poner la referencia» si no tiene)
+function referenciaDelPack(empresa, papeles) {
+  var actual = referenciaDelViaje(papeles), otras = papeles.map(referenciaDe).filter(function (r) { return r && r !== actual; });
+  var caja = h('p', { class: 'referencia-del-viaje' }), abrir = null;
+  function ver(conFoco) {
+    caja.textContent = '';
+    caja.appendChild(h('span', { class: 'sub' }, actual ? 'Referencia de facturación del viaje:' : 'Este viaje no tiene referencia de facturación.'));
+    if (actual) caja.appendChild(h('b', { class: 'referencia-valor' }, actual));
+    if (otras.length) caja.appendChild(h('span', { class: 'pill aviso', title: 'Si la cambias aquí, se pone la misma en todos los papeles del viaje' }, 'No todos los papeles llevan la misma'));
+    abrir = null;
+    if (puedeSubir()) {
+      abrir = h('button', { type: 'button', class: 'boton enlace cambiar-referencia', title: 'Se guarda en todos los papeles de este viaje a la vez',
+        onclick: function (e) { e.stopPropagation(); editar(); } }, actual ? 'Cambiar' : 'Poner la referencia');
+      caja.appendChild(abrir); if (conFoco) abrir.focus();
+    }
+  }
+  function editar() {
+    var id = 'refViaje-' + papeles[0].id_doc, estado = h('span', { class: 'sub', role: 'status', id: id + '-estado' });
+    var entrada = h('input', { type: 'text', id: id, maxlength: '24', size: '14', autocomplete: 'off', 'aria-describedby': id + '-estado' }); entrada.value = actual;
+    var guardar = h('button', { type: 'button', class: 'boton principal', onclick: function (e) { e.stopPropagation(); hacer(); } }, 'Guardar');
+    var cancelar = h('button', { type: 'button', class: 'boton', onclick: function (e) { e.stopPropagation(); ver(true); } }, 'Cancelar');
+    function hacer() {
+      var nueva = entrada.value.replace(/\s+/g, ' ').trim();
+      if (nueva && !REFERENCIA_ESCRITA.test(nueva)) {
+        estado.textContent = 'La referencia son letras o cifras, 24 como mucho (por ejemplo 722457).'; entrada.setAttribute('aria-invalid', 'true'); entrada.focus(); return;
+      }
+      if (nueva === actual && !otras.length) { ver(true); return; }
+      guardar.disabled = cancelar.disabled = entrada.disabled = true; estado.textContent = 'Guardando…';
+      cambiarReferenciaDelViaje(empresa, papeles, papeles.map(function () { return nueva; })).catch(function () { /* el aviso ya lo dice y la lista se repinta */ });
+    }
+    entrada.addEventListener('click', function (e) { e.stopPropagation(); });
+    entrada.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); hacer(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ver(true); }
+    });
+    caja.textContent = '';
+    [h('label', { class: 'sub', for: id }, 'Referencia de facturación del viaje:'), entrada, guardar, cancelar, estado].forEach(function (x) { caja.appendChild(x); });
+    entrada.focus(); entrada.select();
+  }
+  ver(false);
+  return caja;
 }
 // Mete un albarán en un pack (principal = el ID del que se factura) o lo saca (principal = ''). Sin pregunta previa: el aviso
 // lleva «Deshacer», que lo devuelve a donde estaba (antes = el principal que tenía, o '' si iba suelto). Las dos cosas usan las
@@ -2800,61 +2880,112 @@ function ponerMiniaturas(raiz) {
 }
 // Al pasar el ratón por una miniatura se ve a su tamaño (160 puntos como mucho)
 var miniGrande = null;
+var anclaVista = null;                      // sobre qué documento está el ratón: { el, id, hoja, mini }
+var ratonVista = { x: 0, y: 0 };            // dónde está el ratón (la vista previa pedida desde un nombre sale a su lado)
 // (23-nov-2026) Antes solo se escondía al sacar el ratón de la miniatura. Al pulsar la fila se abre la ficha encima, la
 // miniatura desaparece sin que el navegador avise de que el ratón ha salido y la imagen grande se quedaba flotando.
 // Ahora se esconde también al pasar por cualquier otra cosa, al pulsar, con el teclado, al desplazar y al abrir una ficha.
-function esconderMiniGrande() { if (miniGrande) { miniGrande.hidden = true; miniGrande._caja = null; miniGrande.classList.remove('vista'); miniGrande.style.width = ''; } }
+function esconderMiniGrande() { anclaVista = null; if (miniGrande) { miniGrande.hidden = true; miniGrande._caja = null; miniGrande.classList.remove('vista'); miniGrande.style.width = ''; } }
 ['mousedown', 'keydown', 'scroll', 'wheel', 'blur'].forEach(function (ev) { window.addEventListener(ev, esconderMiniGrande, true); });
+document.addEventListener('mousemove', function (e) { ratonVista.x = e.clientX; ratonVista.y = e.clientY; }, true);
+function cajaGrande() { if (!miniGrande) { miniGrande = h('img', { id: 'miniGrande', alt: '', 'aria-hidden': 'true' }); document.body.appendChild(miniGrande); } return miniGrande; }
+// (30-nov-2026, petición de la persona: «que se pueda visualizar en el nombre de cada uno siempre») La vista previa ya no
+// sale solo desde la miniatura: también desde el NOMBRE del documento, en todas partes. En las listas vale la primera
+// celda de la fila (miniatura y número) y la del nombre; en los enlaces a otro documento, el enlace entero; y cualquier
+// nombre suelto (etiquetaDocumento). No vale sobre una etiqueta que se pulsa, el agarre de arrastrar ni una casilla.
+var CELDAS_CON_VISTA = /^(Documento|Cliente|Proveedor|Cliente \/ proveedor|Comercio|Estación|Gasolinera|Ticket|Nombre)$/;
+function anclaDeVistaPrevia(objetivo) {
+  if (!MINIATURAS || !objetivo || !objetivo.closest) return null;
+  var mini = objetivo.closest('.mini');
+  if (!mini && objetivo.closest('.pill, .agarre, input, select, textarea, .comparar-nombre')) return null;
+  var tr = objetivo.closest('tr.abrible'), td = tr && objetivo.closest('td');
+  if (tr && td && td.parentNode === tr) {
+    var suya = tr.querySelector('.abrir-fila .mini');
+    if (suya && (td === tr.cells[0] || CELDAS_CON_VISTA.test(td.getAttribute('data-etiqueta') || '')))
+      return { el: tr, id: suya.getAttribute('data-id'), hoja: suya.getAttribute('data-hoja'), mini: suya };
+    if (!mini) return null;
+  }
+  var enlace = objetivo.closest('button, label.casilla'), delEnlace = enlace && enlace.querySelector('.mini');   // un enlace a otro documento, entero
+  if (delEnlace) return { el: enlace, id: delEnlace.getAttribute('data-id'), hoja: delEnlace.getAttribute('data-hoja'), mini: delEnlace };
+  if (mini) return { el: mini, id: mini.getAttribute('data-id'), hoja: mini.getAttribute('data-hoja'), mini: mini };
+  var nombre = objetivo.closest('.nombre-doc[data-id-doc]');
+  if (nombre) return { el: nombre, id: nombre.getAttribute('data-id-doc'), hoja: nombre.getAttribute('data-hoja-doc') || '', mini: null };
+  return null;
+}
 document.addEventListener('mouseover', function (e) {
-  var caja = e.target && e.target.closest ? e.target.closest('.mini') : null, img = caja && caja.querySelector('img');
-  if (!img || !caja.isConnected) { esconderMiniGrande(); return; }
-  if (!miniGrande) { miniGrande = h('img', { id: 'miniGrande', alt: '', 'aria-hidden': 'true' }); document.body.appendChild(miniGrande); }
-  if (miniGrande._caja === caja && !miniGrande.hidden) return;   // sigue sobre la misma: no se vuelve a empezar
-  var r = caja.getBoundingClientRect();
-  miniGrande._caja = caja; miniGrande.classList.remove('vista');
-  miniGrande.src = img.src; miniGrande.hidden = false;
-  miniGrande.style.left = Math.max(8, Math.min(window.innerWidth - 176, r.right + 8)) + 'px';
-  miniGrande.style.top = Math.max(8, Math.min(window.innerHeight - 176, r.top - 56)) + 'px';
-  vistaPreviaMediana(caja);
+  var a = anclaDeVistaPrevia(e.target);
+  if (!a || !a.id || !a.el.isConnected) { esconderMiniGrande(); return; }
+  if (anclaVista && anclaVista.el === a.el) return;              // sigue sobre el mismo documento: no se vuelve a empezar
+  esconderMiniGrande(); anclaVista = a;
+  // Sobre la miniatura misma, al momento se ve a su tamaño (como siempre); la mediana llega después
+  var img = a.mini && a.mini.contains(e.target) ? a.mini.querySelector('img') : null;
+  if (img) {
+    var g = cajaGrande(), r = a.mini.getBoundingClientRect();
+    g._caja = a.mini; g.classList.remove('vista'); g.style.width = '';
+    g.src = img.src; g.hidden = false;
+    g.style.left = Math.max(8, Math.min(window.innerWidth - 176, r.right + 8)) + 'px';
+    g.style.top = Math.max(8, Math.min(window.innerHeight - 176, r.top - 56)) + 'px';
+  }
+  vistaPreviaMediana(a);
 });
-// (30-nov-2026, sí expreso de la persona, «la A») VISTA PREVIA MEDIANA: si el ratón se queda un momento sobre la miniatura,
-// se pide la imagen mediana de la COPIA TACHADA (vistas/<huella>.webp, la hace el servicio: miniaturas.py) y se enseña al
-// lado, grande pero sin tapar la lista (como mucho el 72 % del alto y el 46 % del ancho; no recibe el ratón). Si no existe
-// (apagadas, caducada o aún sin hacer) se queda la miniatura de siempre. No es el original: no se apunta como «Ver documento».
+// La huella de un documento del que solo se sabe el ID (un nombre sin miniatura al lado). Se recuerda.
+function huellaDelDocumento(hoja, id) {
+  if (HUELLAS_VISTAS[id] !== undefined) return Promise.resolve(HUELLAS_VISTAS[id]);
+  var tabla = hoja === 'revision' || /^REV-/.test(id) ? 'revision' : hoja === 'tickets' || /^TCK-/.test(id) ? 'tickets' : 'documentos';
+  return consulta(sb.from(tabla).select('id_doc,hash_sha256').eq('id_doc', id).limit(1)).then(function (r) {
+    var f = (r.data || [])[0]; HUELLAS_VISTAS[id] = f && f.hash_sha256 || ''; return HUELLAS_VISTAS[id];
+  }).catch(function () { return ''; });
+}
+// (30-nov-2026, sí expreso de la persona, «la A») VISTA PREVIA MEDIANA: si el ratón se queda un momento sobre la miniatura
+// o sobre el nombre, se pide la imagen mediana de la COPIA TACHADA (vistas/<huella>.webp, la hace el servicio: miniaturas.py)
+// y se enseña al lado, grande pero sin tapar la lista (como mucho el 72 % del alto y el 46 % del ancho; no recibe el ratón).
+// Si no existe (apagadas, caducada o aún sin hacer) se queda la miniatura de siempre. No es el original: no se apunta como
+// «Ver documento».
 var VISTAS_PREVIAS = {};                            // huella -> { url, hasta } o { no: true, hasta }
 var ESPERA_VISTA = 220;                     // milisegundos quieto antes de pedirla (no se pide al pasar de largo)
-function vistaPreviaMediana(caja) {
-  var huella = HUELLAS_VISTAS[caja.getAttribute('data-id')];
-  if (!huella || !HUELLA_MINI.test(huella)) return;
-  function sigue() { return miniGrande && !miniGrande.hidden && miniGrande._caja === caja && caja.isConnected; }
-  function poner(url) {
+function vistaPreviaMediana(a) {
+  function sigue() { return anclaVista === a && a.el.isConnected; }
+  function poner(url, huella, pequena) {
     var grande = new Image();
     grande.onload = function () {
       if (!sigue()) return;
-      var alto = Math.min(window.innerHeight * 0.72, 760), ancho = Math.min(window.innerWidth * 0.46, 640);
-      var escala = Math.min(alto / grande.naturalHeight, ancho / grande.naturalWidth, 1), w = grande.naturalWidth * escala, a = grande.naturalHeight * escala;
-      var r = caja.getBoundingClientRect(), izquierda = r.right + 12;
-      if (izquierda + w > window.innerWidth - 8) izquierda = Math.max(8, r.left - 12 - w);       // si no cabe a la derecha, a la izquierda
-      miniGrande.classList.add('vista'); miniGrande.src = url;
-      miniGrande.style.width = Math.round(w) + 'px';
-      miniGrande.style.left = Math.round(izquierda) + 'px';
-      miniGrande.style.top = Math.round(Math.max(8, Math.min(window.innerHeight - a - 8, r.top - a / 3))) + 'px';
+      var alto = pequena ? 160 : Math.min(window.innerHeight * 0.72, 760), ancho = pequena ? 160 : Math.min(window.innerWidth * 0.46, 640);
+      var escala = Math.min(alto / grande.naturalHeight, ancho / grande.naturalWidth, 1), w = grande.naturalWidth * escala, alt = grande.naturalHeight * escala;
+      var g = cajaGrande(), izquierda, arriba;
+      if (a.mini && a.mini.matches(':hover')) {               // el ratón está en la miniatura: al lado de ella
+        var r = a.mini.getBoundingClientRect(); izquierda = r.right + 12; arriba = r.top - alt / 3;
+        if (izquierda + w > window.innerWidth - 8) izquierda = Math.max(8, r.left - 12 - w);       // si no cabe a la derecha, a la izquierda
+      } else {                                                // está en el nombre: al lado del ratón, sin tapar lo que señala
+        izquierda = ratonVista.x + 28; arriba = ratonVista.y - alt / 3;
+        if (izquierda + w > window.innerWidth - 8) izquierda = Math.max(8, ratonVista.x - 28 - w);
+      }
+      g._caja = a.mini || a.el; g.classList.toggle('vista', !pequena); g.src = url; g.hidden = false;
+      g.style.width = pequena ? '' : Math.round(w) + 'px';
+      g.style.left = Math.round(izquierda) + 'px';
+      g.style.top = Math.round(Math.max(8, Math.min(window.innerHeight - alt - 8, arriba))) + 'px';
     };
-    grande.onerror = function () { VISTAS_PREVIAS[huella] = { no: true, hasta: Date.now() + 5 * 60000 }; };
+    grande.onerror = function () { if (!pequena) VISTAS_PREVIAS[huella] = { no: true, hasta: Date.now() + 5 * 60000 }; };
     grande.src = url;
   }
   setTimeout(function () {
     if (!sigue()) return;
-    var v = VISTAS_PREVIAS[huella], ahora = Date.now();
-    if (v && v.hasta > ahora) { if (v.url) poner(v.url); return; }
-    sb.storage.from('documentos').createSignedUrl('vistas/' + huella + '.webp', 3600).then(function (x) {
-      if (x.error || !x.data || !x.data.signedUrl) { VISTAS_PREVIAS[huella] = { no: true, hasta: ahora + 5 * 60000 }; return; }
-      VISTAS_PREVIAS[huella] = { url: x.data.signedUrl, hasta: ahora + 50 * 60000 };
-      if (sigue()) poner(x.data.signedUrl);
-    }).catch(function () { VISTAS_PREVIAS[huella] = { no: true, hasta: ahora + 5 * 60000 }; });
+    huellaDelDocumento(a.hoja, a.id).then(function (huella) {
+      if (!sigue() || !huella || !HUELLA_MINI.test(huella)) return;
+      return urlVistaPrevia(huella).then(function (url) {
+        if (!sigue()) return;
+        if (url) { poner(url, huella, false); return; }
+        // Sin vista previa mediana: desde el nombre se enseña al menos la miniatura (sobre la miniatura ya se está viendo)
+        var m = MINIS[huella];
+        if (m && m.url && (!miniGrande || miniGrande.hidden)) poner(m.url, huella, true);
+      });
+    });
   }, ESPERA_VISTA);
 }
-document.addEventListener('mouseout', function (e) { if (miniGrande && e.target && e.target.closest && e.target.closest('.mini') && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.mini') === e.target.closest('.mini'))) esconderMiniGrande(); });
+document.addEventListener('mouseout', function (e) {
+  if (!anclaVista) return;
+  var el = anclaVista.el;
+  if (el.contains(e.target) && !(e.relatedTarget && el.contains(e.relatedTarget))) esconderMiniGrande();
+});
 
 // ---------------------------------------------------------------------
 // VISOR CON ZOOM (18-nov-2026)
@@ -2903,6 +3034,15 @@ function claveDelGiro(nombre) {
     viejas.forEach(function (k) { localStorage.removeItem(k); });
   } catch (e) { /* sin almacenamiento: nada que borrar */ }
 })();
+// Lo que ocupa una barra de desplazamiento en este navegador (0 si flotan encima, como en el móvil). Se mide una vez.
+function anchoBarraDesplazamiento() {
+  if (anchoBarraDesplazamiento.valor === undefined) {
+    var caja = h('div', { 'aria-hidden': 'true' }), s = caja.style;       // (los estilos se ponen uno a uno: la página no admite estilos escritos en la etiqueta)
+    s.position = 'absolute'; s.top = s.left = '-999px'; s.width = s.height = '80px'; s.overflow = 'scroll'; s.visibility = 'hidden';
+    document.body.appendChild(caja); anchoBarraDesplazamiento.valor = Math.max(0, caja.offsetWidth - caja.clientWidth); caja.remove();
+  }
+  return anchoBarraDesplazamiento.valor;
+}
 function crearVisor(visor, url, nombre, aparte) {
   if (!aparte) cerrarVisor();
   var esImagen = /\.(jpe?g|png|webp|gif|bmp)$/i.test(nombre), esPdf = /\.pdf$/i.test(nombre);
@@ -2926,8 +3066,14 @@ function crearVisor(visor, url, nombre, aparte) {
   visor.appendChild(h('div', { class: 'visor-caja' }, [barra, teclas, zona]));
   function noDisponible() { lista.textContent = ''; lista.appendChild(h('p', { class: 'vacio' }, 'La vista previa no está disponible. Puedes continuar revisando los datos.')); }
   // Tamaño en pantalla de cada hoja: el ancho del visor × el zoom (100 % = ajustado al ancho)
+  // (30-nov-2026, aviso de la persona: «los documentos de lado se buggean moviéndose todo el rato») El ancho útil se
+  // calcula SIEMPRE descontando la barra de desplazamiento, esté o no a la vista. Antes se usaba el ancho del momento: con
+  // un documento apaisado que casi llenaba el alto, al ajustarlo aparecía la barra, el documento se estrechaba, dejaba de
+  // hacer falta la barra, se ensanchaba, volvía a aparecer… y bailaba sin parar. (La hoja de estilos además le reserva el
+  // sitio: scrollbar-gutter.)
   function colocar() {
-    var ancho = Math.round(Math.max(160, zona.clientWidth - 24) * zoom);
+    var util = Math.min(zona.clientWidth, zona.offsetWidth - anchoBarraDesplazamiento());
+    var ancho = Math.round(Math.max(160, util - 24) * zoom);
     hojas.forEach(function (p) { p.el.style.width = ancho + 'px'; if (p.proporcion && p.el.tagName === 'CANVAS') p.el.style.height = Math.round(ancho * p.proporcion) + 'px'; });
     etiqueta.textContent = Math.round(zoom * 100) + ' %';
   }

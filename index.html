@@ -298,6 +298,9 @@
   /* (30-nov-2026) La barra de acciones de «Por revisar» se queda a la vista al bajar por la lista */
   .barra.lote { position:sticky; top:var(--e1); z-index:6; box-shadow:var(--sombra); }
   .pdf-del-viaje { margin:var(--e15) 0 0; display:flex; align-items:center; gap:var(--e15); flex-wrap:wrap; }
+  .referencia-del-viaje { margin:var(--e15) 0 0; display:flex; align-items:center; gap:var(--e1) var(--e15); flex-wrap:wrap; }
+  .referencia-del-viaje .referencia-valor { font-size:var(--t-m); } .referencia-del-viaje input { width:14em; max-width:100%; }
+  .referencia-del-viaje .boton.enlace { padding:0; font-weight:700; }
   .aviso-deshacer { margin-left:var(--e15); font-weight:700; text-decoration:underline; text-underline-offset:3px; }
   #miniGrande.vista { max-width:none; max-height:none; height:auto; }
   tr.papeles-pack > td { background:var(--marca-suave); padding:var(--e15) var(--e2) var(--e2) calc(var(--e2) + 46px); } tr.papeles-pack .papeles-del-pack { margin:0; }
@@ -412,7 +415,7 @@
   .secciones-usuario .ayuda-campo { flex-basis:100%; margin:0; }
   /* position:relative: las hojas miden su altura (offsetTop) desde aquí, no desde la ventana; si no, un visor que queda más
      abajo (el segundo de «Comparar» en el móvil) creía que sus páginas no se veían y no las pintaba (23-nov-2026) */
-  .visor-zona { position:relative; flex:1; min-height:0; overflow:auto; background:var(--gris-f); cursor:grab; overscroll-behavior:contain; touch-action:pan-x pan-y; }
+  .visor-zona { position:relative; flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; background:var(--gris-f); cursor:grab; overscroll-behavior:contain; touch-action:pan-x pan-y; }
   /* (23-nov-2026, accesibilidad) el foco del visor lleva también el anillo oscuro: el amarillo solo sobre gris claro casi no se veía (1,38:1) */
   .visor-zona.arrastrando { cursor:grabbing; user-select:none; } .visor-zona:focus-visible { outline:3px solid var(--acento); outline-offset:-3px; box-shadow:inset 0 0 0 6px var(--asfalto); }
   pre.visor-texto[tabindex]:focus-visible { outline:3px solid var(--acento); outline-offset:-3px; box-shadow:inset 0 0 0 6px var(--asfalto); }
@@ -638,6 +641,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js" integrity="sha384-GFr3yTh5lJznCbZfpTtXnwboFsxqtTQoeTZCRHhE0579KrRmlCzen5AA8ohaB5ug" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=v42d0c0d"></script>
+<script src="app.js?v=v5a2606d"></script>
 </body>
 </html>
