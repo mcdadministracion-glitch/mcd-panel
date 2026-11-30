@@ -1634,7 +1634,8 @@ function desplegarPack(pill, abrir) {
   }
   var lista = h('ul', { class: 'lista-pack papeles-del-pack', 'aria-label': 'Papeles de este viaje' },
     [linea(p.f, 'El que se factura:')].concat(p.anexos.map(function (a) { return linea(a, 'Va con él:'); })));
-  var fila = h('tr', { class: 'papeles-pack', role: 'row' }, h('td', { colspan: String(tr.cells.length), role: 'cell' }, lista));
+  var fila = h('tr', { class: 'papeles-pack', role: 'row' }, h('td', { colspan: String(tr.cells.length), role: 'cell' },
+    [lista, botonPdfDelViaje(p.f.empresa, [p.f].concat(p.anexos))]));
   tr.parentNode.insertBefore(fila, tr.nextSibling); ponerMiniaturas(fila);
 }
 // Mete un albarán en un pack (principal = el ID del que se factura) o lo saca (principal = ''). Sin pregunta previa: el aviso
@@ -5162,3 +5163,140 @@ document.addEventListener('keydown', function (e) {
   }
 }, true);
 (function () { var b = document.getElementById('btnBuscar'); if (b) b.addEventListener('click', abrirBuscador); })();
+
+// =====================================================================
+// EL PDF DEL VIAJE (30-nov-2026, petición de la persona). Hasta ahora, por cada viaje, alguien juntaba los papeles, les
+// escribía la referencia de facturación del cliente, los escaneaba en un PDF llamado como la referencia («722457.pdf») y lo
+// mandaba por correo al cliente. Ahora el pack tiene un botón que hace ese PDF: todos los papeles del viaje (primero el que
+// se factura), cada hoja con «Ref. facturación: 722457» escrita en una franja blanca AÑADIDA arriba (nunca encima de nada), y
+// el archivo se llama como la referencia. No se envía a nadie: se descarga y la persona lo adjunta a su correo.
+//   - Se hace en ESTE navegador, con los ORIGINALES: no sale a ningún otro sitio ni se guarda en la web.
+//   - Son los originales, sin tachar: es una DESCARGA. Cada papel queda apuntado en el historial como «Descargar documento»
+//     con la función de siempre, que solo deja al Administrador (por eso el botón solo lo ve él). No rebajarlo sin un sí expreso.
+//   - Los papeles que ya no están en la web se piden al ordenador, como en la ficha («Traer del ordenador»).
+//   - El original no se toca. Las hojas van como imagen (como un escaneo): PDF con pdf.js, fotos tal cual, giradas como se
+//     dejaron en el visor.
+// =====================================================================
+var ETIQUETA_REFERENCIA = 'Ref. facturación:';     // la misma que sello_referencia.py
+var LADO_PDF_VIAJE = 1700;                  // puntos del lado largo de cada hoja (se lee e imprime bien y pesa poco)
+var CALIDAD_PDF_VIAJE = 0.8;
+var HOJAS_MAXIMAS_VIAJE = 60;
+var REFERENCIA_PARA_NOMBRE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,23}$/;      // solo así se usa como nombre del archivo
+function referenciaDelViaje(papeles) {
+  for (var i = 0; i < papeles.length; i++) { var r = texto(papeles[i].referencia_facturacion).replace(/\s+/g, ' ').trim(); if (r) return r.slice(0, 24); }
+  return '';
+}
+function lienzo(ancho, alto) { var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(ancho)); c.height = Math.max(1, Math.round(alto)); return c; }
+// La hoja con la referencia escrita en una franja blanca añadida arriba (sin referencia, la hoja tal cual). Devuelve el JPEG.
+function hojaParaElViaje(dibujo, referencia) {
+  var franja = referencia ? Math.max(34, Math.round(Math.max(dibujo.width, dibujo.height) * 0.03)) : 0;
+  var c = lienzo(dibujo.width, dibujo.height + franja), g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(dibujo, 0, franja);
+  if (referencia) {
+    g.fillStyle = '#000'; g.textBaseline = 'middle'; g.textAlign = 'right';
+    g.font = 'bold ' + Math.round(franja * 0.62) + 'px Arial, Helvetica, sans-serif';
+    g.fillText(ETIQUETA_REFERENCIA + ' ' + referencia, c.width - Math.round(franja * 0.5), franja / 2, c.width - franja);
+  }
+  return new Promise(function (bien, mal) {
+    c.toBlob(function (b) {
+      if (!b) { mal(new Error('No se ha podido preparar una hoja del PDF.')); return; }
+      b.arrayBuffer().then(function (buf) { bien({ jpeg: new Uint8Array(buf), ancho: c.width, alto: c.height }); }, mal);
+    }, 'image/jpeg', CALIDAD_PDF_VIAJE);
+  });
+}
+// Un PDF sencillo con una imagen JPEG por hoja (lo mismo que hace un escáner). Sin librerías: el formato es corto.
+function pdfDeHojas(hojas) {
+  var trozos = [], pos = 0, sitio = [], cod = new TextEncoder();
+  function txt(s) { var b = cod.encode(s); trozos.push(b); pos += b.length; }
+  function objeto(n, cuerpo) { sitio[n] = pos; txt(n + ' 0 obj\n' + cuerpo + '\nendobj\n'); }
+  trozos.push(new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52, 10, 37, 226, 227, 207, 211, 10])); pos += 15;     // «%PDF-1.4» y la marca de archivo binario
+  objeto(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  objeto(2, '<< /Type /Pages /Count ' + hojas.length + ' /Kids [' + hojas.map(function (_, i) { return (3 + 3 * i) + ' 0 R'; }).join(' ') + '] >>');
+  hojas.forEach(function (hj, i) {
+    var pag = 3 + 3 * i, cont = pag + 1, img = pag + 2;
+    var W = hj.ancho > hj.alto ? 842 : 595, H = Math.round(W * hj.alto / hj.ancho * 100) / 100;        // ancho de un A4 (de pie o tumbado)
+    objeto(pag, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /XObject << /Im0 ' + img + ' 0 R >> >> /Contents ' + cont + ' 0 R >>');
+    var dibujo = 'q ' + W + ' 0 0 ' + H + ' 0 0 cm /Im0 Do Q';
+    objeto(cont, '<< /Length ' + dibujo.length + ' >>\nstream\n' + dibujo + '\nendstream');
+    sitio[img] = pos;
+    txt(img + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + hj.ancho + ' /Height ' + hj.alto + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + hj.jpeg.length + ' >>\nstream\n');
+    trozos.push(hj.jpeg); pos += hj.jpeg.length;
+    txt('\nendstream\nendobj\n');
+  });
+  var total = 2 + 3 * hojas.length, tabla = pos;
+  txt('xref\n0 ' + (total + 1) + '\n0000000000 65535 f \n');
+  for (var n = 1; n <= total; n++) txt(('0000000000' + sitio[n]).slice(-10) + ' 00000 n \n');
+  txt('trailer\n<< /Size ' + (total + 1) + ' /Root 1 0 R >>\nstartxref\n' + tabla + '\n%%EOF\n');
+  return new Blob(trozos, { type: 'application/pdf' });
+}
+// Las hojas (dibujos) de un archivo original: un PDF, hoja a hoja; una foto, una sola. Giradas como se dejaron en el visor.
+async function dibujosDelArchivo(datos, nombre) {
+  var giro = 0; try { giro = (Number(localStorage.getItem(claveDelGiro(nombre))) || 0) % 360; } catch (e) { giro = 0; }
+  if (/\.pdf$/i.test(nombre)) {
+    // (isEvalSupported: false es obligatorio en cada apertura: pdf.js 3.11 tiene un fallo conocido que solo eso tapa)
+    var pdfjs = await prepararPdf(), doc = await pdfjs.getDocument({ data: new Uint8Array(await datos.arrayBuffer()), isEvalSupported: false }).promise, salida = [];
+    try {
+      for (var n = 1; n <= doc.numPages; n++) {
+        var pagina = await doc.getPage(n), base = pagina.getViewport({ scale: 1, rotation: (pagina.rotate + giro) % 360 });
+        var v = pagina.getViewport({ scale: LADO_PDF_VIAJE / Math.max(base.width, base.height), rotation: (pagina.rotate + giro) % 360 });
+        var c = lienzo(v.width, v.height), g = c.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        await pagina.render({ canvasContext: g, viewport: v }).promise;
+        salida.push(c);
+      }
+    } finally { try { doc.destroy(); } catch (e) { /* ya cerrado */ } }
+    return salida;
+  }
+  if (!/\.(jpe?g|png|webp|gif|bmp)$/i.test(nombre)) throw new Error('no es un PDF ni una foto');
+  var url = URL.createObjectURL(datos);
+  try {
+    var foto = await new Promise(function (bien, mal) { var im = new Image(); im.onload = function () { bien(im); }; im.onerror = function () { mal(new Error('la foto no se puede abrir')); }; im.src = url; });
+    var escala = Math.min(1, LADO_PDF_VIAJE / Math.max(foto.naturalWidth, foto.naturalHeight)), w = foto.naturalWidth * escala, a = foto.naturalHeight * escala;
+    var tumbada = giro === 90 || giro === 270, lz = lienzo(tumbada ? a : w, tumbada ? w : a), gg = lz.getContext('2d');
+    gg.fillStyle = '#fff'; gg.fillRect(0, 0, lz.width, lz.height);
+    gg.translate(lz.width / 2, lz.height / 2); gg.rotate(giro * Math.PI / 180); gg.drawImage(foto, -w / 2, -a / 2, w, a);
+    return [lz];
+  } finally { URL.revokeObjectURL(url); }
+}
+// Hace y descarga el PDF de un viaje. papeles: el que se factura y los que van con él (filas de albaranes). progreso(texto).
+async function descargarPdfDelViaje(empresa, papeles, progreso) {
+  var referencia = referenciaDelViaje(papeles), hojas = [];
+  for (var i = 0; i < papeles.length; i++) {
+    var id = papeles[i].id_doc;
+    progreso('Preparando el papel ' + (i + 1) + ' de ' + papeles.length + '…');
+    var archivo = (await localizarArchivos(empresa, 'albaranes', id)).original;
+    if (!archivo) throw new Error('El albarán ' + id + ' no tiene su archivo guardado: no se puede meter en el PDF.');
+    if (!archivo.enWeb) archivo = await traerDelOrdenador(archivo.pedido, archivo.buscar, progreso);
+    await rpc('panel_registrar_acceso_archivo', { p_id: id, p_tipo: 'original', p_accion: 'Descargar documento' });     // (solo el Administrador; queda en el historial)
+    var r = await sb.storage.from('documentos').download(archivo.ruta);
+    if (r.error) throw new Error('No se ha podido descargar el archivo del albarán ' + id + '.');
+    var dibujos;
+    try { dibujos = await dibujosDelArchivo(r.data, archivo.nombre); }
+    catch (e) { throw new Error('El archivo del albarán ' + id + ' no se puede meter en el PDF (' + (e && e.message || 'no se puede abrir') + ').'); }
+    for (var k = 0; k < dibujos.length; k++) {
+      if (hojas.length >= HOJAS_MAXIMAS_VIAJE) throw new Error('Este viaje tiene más de ' + HOJAS_MAXIMAS_VIAJE + ' hojas: es demasiado para un solo PDF.');
+      hojas.push(await hojaParaElViaje(dibujos[k], referencia));
+      dibujos[k].width = dibujos[k].height = 1;                // suelta la memoria de la hoja ya copiada
+    }
+  }
+  if (!hojas.length) throw new Error('No hay ninguna hoja que poner en el PDF.');
+  var nombre = (REFERENCIA_PARA_NOMBRE.test(referencia) ? referencia : 'viaje_' + papeles[0].id_doc) + '.pdf';
+  var url = URL.createObjectURL(pdfDeHojas(hojas)), a = h('a', { href: url, download: nombre });
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 20000);
+  return { nombre: nombre, hojas: hojas.length, referencia: referencia };
+}
+// El botón, para el pack desplegado de la lista (solo el Administrador: es una descarga de originales)
+function botonPdfDelViaje(empresa, papeles) {
+  if (S.rol !== 'Administrador') return null;
+  var estado = h('span', { class: 'sub', role: 'status' }), referencia = referenciaDelViaje(papeles);
+  var boton = h('button', { type: 'button', class: 'boton descarga pdf-viaje', title: 'Un solo PDF con todos los papeles de este viaje' +
+    (referencia ? ', con la referencia ' + referencia + ' escrita en cada hoja' : '') + ', para adjuntarlo al correo del cliente', onclick: function (e) {
+    e.stopPropagation(); boton.disabled = true; estado.textContent = 'Preparando…';
+    descargarPdfDelViaje(empresa, papeles, function (t) { estado.textContent = t; }).then(function (r) {
+      estado.textContent = 'Descargado: ' + r.nombre + ' (' + r.hojas + (r.hojas === 1 ? ' hoja' : ' hojas') + ')' +
+        (r.referencia ? '' : '. Este viaje no tiene referencia de facturación: el PDF va sin ella.');
+    }, function (err) { estado.textContent = mensajeError(err); }).then(function () { boton.disabled = false; });
+  } }, 'Descargar el PDF del viaje');
+  return h('p', { class: 'pdf-del-viaje' }, [boton, ' ', estado]);
+}
