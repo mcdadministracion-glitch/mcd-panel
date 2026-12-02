@@ -767,7 +767,7 @@ function irA(vista) {
   clearTimeout(temporizadorBusqueda);
   // (23-nov-2026, accesibilidad) al llegar a la sección nueva, el foco va a su título (el lector dice dónde se está)
   S.focoPendiente = null; S.enfocarTitulo = true; S.firmaDatos = null;
-  S.vista = vista; S.buscar = ''; S.cliente = ''; S.filtro = ['facturas', 'albaranes'].indexOf(vista) >= 0 ? 'Activos' : ''; S.pagina = 1; S.motivo = ''; S.marcados = {}; pintarMenu(); cargar(true);
+  S.vista = vista; S.buscar = ''; S.cliente = ''; S.filtro = ['facturas', 'albaranes'].indexOf(vista) >= 0 ? 'Activos' : ''; S.pagina = 1; S.motivo = ''; S.empresaRev = ''; S.marcados = {}; pintarMenu(); cargar(true);
   window.scrollTo(0, 0);
 }
 function pintarCabecera(ini) {
@@ -1115,7 +1115,7 @@ function vInicio(v, d) {
         // (23-nov-2026, accesibilidad) cada botón dice de qué empresa es («20 facturas de JR»): antes había varios «20 facturas» iguales
         h('button', { type: 'button', class: 'dato', 'aria-label': (e.facturas || 0) + ' facturas de ' + e.nombre, 'data-foco': 'emp-fac-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('facturas'); } }, [h('b', {}, String(e.facturas || 0)), ' facturas']),
         h('button', { type: 'button', class: 'dato', 'aria-label': (e.albaranes || 0) + ' albaranes de ' + e.nombre, 'data-foco': 'emp-alb-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('albaranes'); } }, [h('b', {}, String(e.albaranes || 0)), ' albaranes']),
-        Number(e.documentosConAvisos) ? h('button', { type: 'button', class: 'dato aviso', 'aria-label': e.documentosConAvisos + ' por revisar de ' + e.nombre, 'data-foco': 'emp-rev-' + e.nombre, onclick: function () { irA('revision'); } }, [h('b', {}, String(e.documentosConAvisos)), ' por revisar']) : null])]);
+        Number(e.documentosConAvisos) ? h('button', { type: 'button', class: 'dato aviso', 'aria-label': e.documentosConAvisos + ' por revisar de ' + e.nombre, 'data-foco': 'emp-rev-' + e.nombre, onclick: function () { irA('revision'); S.empresaRev = e.nombre; } }, [h('b', {}, String(e.documentosConAvisos)), ' por revisar']) : null])]);
   }))]));
   izquierda.appendChild(tarjetaExcelGestoria());
 
@@ -1747,7 +1747,7 @@ function prepararPacksDeLaLista(contenedor, filas) {
   if (!puedeSubir()) return;                                     // un Lector no junta nada: sin agarres
   [].forEach.call(contenedor.querySelectorAll('tr.abrible'), function (tr) {
     var f = porClave[tr._claveDoc]; if (!f || !tr.cells[0] || !VIVO(f)) return;
-    var agarre = h('span', { class: 'agarre', draggable: 'true', 'aria-hidden': 'true', title: 'Arrastra este albarán y suéltalo sobre otro para que vayan juntos' });   // (el dibujo lo pone la hoja de estilos)
+    var agarre = h('span', { class: 'agarre', draggable: 'true', 'aria-hidden': 'true', title: 'Arrastra este albarán y suéltalo sobre otro para que vayan juntos (con el teclado: abre su ficha y usa «Pack»)' });   // (el dibujo lo pone la hoja de estilos)
     agarre.addEventListener('click', function (e) { e.stopPropagation(); });
     agarre.addEventListener('dragstart', function (e) {
       ARRASTRADO = f; tr.classList.add('arrastrando'); esconderMiniGrande();
@@ -2374,10 +2374,23 @@ function juntarPapeles(papeles, propuestas, alAvanzar) {
     return rpc('panel_juntar_albaran', { p_empresa: p.empresa, p_id: p.id, p_principal: destino });
   }, alAvanzar);
 }
+// (2-dic-2026) «Deshacer» después de «Van juntos»: suelta lo recién juntado con la misma función que «Sacar del pack».
+// Ojo: soltar apunta que no van juntos, así que el programa no los volverá a proponer (se dice en el aviso).
+function deshacerJuntar(papeles) {
+  if (!papeles || !papeles.length) return null;
+  return { texto: 'Deshacer', hacer: function () {
+    enCadena(papeles, function (p) { return rpc('panel_soltar_albaran', { p_empresa: p.empresa, p_id: p.id }); }).then(function (r) {
+      avisoBreve('Deshecho: ' + (r.bien.length === 1 ? '1 papel vuelve a estar suelto' : r.bien.length + ' papeles vuelven a estar sueltos') +
+        '. El programa ya no los propondrá: si alguno iba, júntalo arrastrándolo en Albaranes.' + (r.mal.length ? ' ' + r.mal.length + ' no se han podido soltar.' : ''), r.mal.length ? 'aviso' : null);
+      cargar(false);
+    });
+  } };
+}
 // Tras una acción en lote: se dice cuántos se han hecho, se vuelve a pedir la lista y, si alguno ha fallado, se explica
-function finDelLote(r, hecho) {
+function finDelLote(r, hecho, deshacer) {
   S.marcados = {};
-  avisoBreve(r.bien.length + ' ' + hecho);
+  S.focoPendiente = 'lote-marcar-todos-0'; S.focoAlternativo = 'chip-todo';      // (2-dic-2026, accesibilidad) el foco no vuelve al principio
+  avisoBreve(r.bien.length + ' ' + hecho, null, r.bien.length ? deshacer : null);
   cargar(false);
   if (r.mal.length) return avisar((r.mal.length === 1 ? 'Uno no se ha podido hacer' : r.mal.length + ' no se han podido hacer') + '\n\n' +
     r.mal.map(function (e) { return e[0].id + ': ' + e[1]; }).join(' · '));
@@ -2467,9 +2480,9 @@ function tarjetasDePacks(v, propuestas) {
   caja.appendChild(h('h2', { class: 'subtitulo' }, 'Por grupos'));
   caja.appendChild(h('p', { class: 'sub' }, 'Cada tarjeta reúne los papeles que el programa cree que van con un mismo albarán. Vienen marcados los que comparten número o referencia; los de indicio flojo (solo el mismo destino, o un número parecido) vienen sin marcar. Mira los nombres, cambia las marcas si hace falta y pulsa «Van juntos».'));
   if (fuertes.length > 1) caja.appendChild(h('div', { class: 'barra' }, h('button', { type: 'button', class: 'boton principal', id: 'juntarMismoNumero', onclick: async function (e) {
-    if (!await confirmar('¿Juntar de una vez los ' + fuertes.length + ' papeles que tienen el mismo número que su albarán?\n\nCada uno queda como anexo de ese albarán (otra hoja o una copia del mismo). Se puede deshacer en la ficha con «Soltar del pack».', { si: 'Juntarlos' })) return;
+    if (!await confirmar('¿Juntar de una vez los ' + fuertes.length + ' papeles que tienen el mismo número que su albarán?\n\nCada uno queda como anexo de ese albarán (otra hoja o una copia del mismo). Se puede deshacer justo después con «Deshacer», o más tarde en la ficha con «Soltar del pack».', { si: 'Juntarlos' })) return;
     e.target.disabled = true;
-    juntarPapeles(fuertes, propuestas).then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán'); });
+    juntarPapeles(fuertes, propuestas).then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán', deshacerJuntar(r.bien)); });
   } }, 'Juntar de una vez los ' + fuertes.length + ' que tienen el mismo número')));
   grupos.forEach(function (g) {
     var casillas = [];
@@ -2495,7 +2508,7 @@ function tarjetasDePacks(v, propuestas) {
           var m = marcados(); if (!m.length) { estado.textContent = 'Marca primero los papeles que van juntos.'; return; }
           ocupar(e.target);
           juntarPapeles(m, propuestas, function (i, n) { estado.textContent = 'Juntando ' + i + ' de ' + n + '…'; })
-            .then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán'); });
+            .then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán', deshacerJuntar(r.bien)); });
         } }, 'Van juntos'),
         h('button', { type: 'button', class: 'boton rechazar-grupo', onclick: async function (e) {
           var m = marcados(); if (!m.length) { estado.textContent = 'Marca primero los papeles que no tienen que ver.'; return; }
@@ -2541,6 +2554,11 @@ function vRevision(v, lista) {
     setTimeout(pintarSubidas, 0);
   }
   var delTipo = lista.filter(function (x) { return S.filtro ? x.tipo === S.filtro : !repetida(x); });
+  // (2-dic-2026) Filtro por empresa: en Inicio, «N por revisar» de una empresa llevaba a la lista de todas
+  var porEmpresa = {};
+  delTipo.forEach(function (x) { if (x.empresa && x.empresa !== '_revision') porEmpresa[x.empresa] = (porEmpresa[x.empresa] || 0) + 1; });
+  if (S.empresaRev && !porEmpresa[S.empresaRev]) S.empresaRev = '';
+  if (S.empresaRev) delTipo = delTipo.filter(function (x) { return x.empresa === S.empresaRev; });
   // Filtro por motivo (27-nov-2026): los grupos salen de lo que hay en la lista, con cuántos tiene cada uno
   var cuantos = {};
   delTipo.forEach(function (x) { motivosDe(x).forEach(function (m) { cuantos[m] = (cuantos[m] || 0) + 1; }); });
@@ -2550,18 +2568,28 @@ function vRevision(v, lista) {
     'Para quitar un documento de esta lista pulsa "Guardar y marcar revisado" o "Descartar".'));
   if (!filas.length) { v.appendChild(h('div', { class: 'tarjeta vacio' }, 'No hay nada pendiente de revisar.')); return; }
   var nombresMotivo = Object.keys(cuantos).sort(function (a, b) { return cuantos[b] - cuantos[a] || (a < b ? -1 : 1); });
+  var filtros = [];
+  var nombresEmpresa = Object.keys(porEmpresa).sort();
+  if (nombresEmpresa.length > 1 || S.empresaRev) {
+    var selEmpresa = h('select', { id: 'empresaRevision', 'data-foco': 'sel-empresa' }, [h('option', { value: '' }, 'Todas las empresas')].concat(
+      nombresEmpresa.map(function (m) { return h('option', { value: m }, m + ' (' + porEmpresa[m] + ')'); })));
+    selEmpresa.value = S.empresaRev || '';
+    selEmpresa.addEventListener('change', function () { S.empresaRev = selEmpresa.value; S.motivo = ''; S.focoPendiente = 'sel-empresa'; pintar(); });
+    filtros.push(h('label', { class: 'campo-lote' }, ['Empresa: ', selEmpresa]));
+  }
   if (nombresMotivo.length > 1) {
     var selMotivo = h('select', { id: 'motivoRevision', 'data-foco': 'sel-motivo' }, [h('option', { value: '' }, 'Todos los motivos')].concat(
       nombresMotivo.map(function (m) { return h('option', { value: m }, m + ' (' + cuantos[m] + ')'); })));
     selMotivo.value = S.motivo || '';
     selMotivo.addEventListener('change', function () { S.motivo = selMotivo.value; S.focoPendiente = 'sel-motivo'; pintar(); });
-    v.appendChild(h('div', { class: 'barra' }, h('label', { class: 'campo-lote' }, ['Ver solo los de un motivo: ', selMotivo])));
+    filtros.push(h('label', { class: 'campo-lote' }, ['Ver solo los de un motivo: ', selMotivo]));
   }
+  if (filtros.length) v.appendChild(h('div', { class: 'barra' }, filtros));
   if (puede && !S.motivo && (!S.filtro || S.filtro === 'Factura a revisar')) tarjetaEmpresasNuevas(v, lista);
   if (puede && S.filtro === 'Pack por confirmar') tarjetasDePacks(v, propuestas);
 
   // ---- Marcar varios y decidir de una vez ----
-  function marcable(x) { return puede && x.tipo !== 'Albarán sin factura' && !(ENVIADOS_TACHADO[x.id] && x.tipo === 'Revisión manual'); }
+  function marcable(x) { return puede && !(ENVIADOS_TACHADO[x.id] && x.tipo === 'Revisión manual'); }
   var marcables = filas.filter(marcable), ocupado = false, barras = [];
   function elegidos() { return marcables.filter(function (x) { return S.marcados[claveRevision(x)]; }); }
   function pintarBarras() {
@@ -2569,21 +2597,27 @@ function vRevision(v, lista) {
     var revisables = e.filter(function (x) { return x.tipo === 'Factura a revisar' || x.tipo === 'Albarán a revisar' || x.tipo === 'Ticket a revisar'; });
     // (2-dic-2026) los tickets también, con la misma función que su ficha; un ticket del que no se lee el total es un aviso de importes
     var seguros = revisables.filter(function (x) { var m = sinTildes(x.motivo); return !NO_EN_LOTE.test(m) && !(x.hoja === 'tickets' && /no se lee el total/.test(m)); });
-    var descartables = e.filter(function (x) { return x.tipo !== 'Pack por confirmar'; });
+    var descartables = e.filter(function (x) { return x.tipo !== 'Pack por confirmar' && x.tipo !== 'Albarán sin factura'; });
+    var sinFactura = e.filter(function (x) { return x.tipo === 'Albarán sin factura'; });
     var packsMarcados = e.filter(function (x) { return x.tipo === 'Pack por confirmar' && propuestas[x.empresa + '|' + x.id]; });
-    function boton(textoBoton, clase, hacer) { return h('button', { type: 'button', class: 'boton ' + clase, disabled: ocupado ? 'disabled' : null, onclick: hacer }, textoBoton); }
+    var numeroBarra = 0;
+    function boton(textoBoton, clase, hacer) { return h('button', { type: 'button', class: 'boton ' + clase, 'data-foco': 'lote-' + clase.split(' ').pop() + '-' + numeroBarra, disabled: ocupado ? 'disabled' : null, onclick: hacer }, textoBoton); }
     function lanzar(nombre, cosas, hacer, hecho) {
       ocupado = true; pintarBarras();
       return enCadena(cosas, hacer, function (i, total) { barras.forEach(function (b) { var s = b.querySelector('.lote-estado'); if (s) s.textContent = nombre + ' ' + i + ' de ' + total + '…'; }); })
         .then(function (r) { return finDelLote(r, hecho); });
     }
-    barras.forEach(function (b) {
+    barras.forEach(function (b, nb) {
+      numeroBarra = nb;
       b.textContent = '';
       b.appendChild(boton(n === marcables.length && n ? 'Quitar las marcas' : 'Marcar todos (' + marcables.length + ')', 'marcar-todos', function () {
         var quitar = n === marcables.length;
         marcables.forEach(function (x) { if (quitar) delete S.marcados[claveRevision(x)]; else S.marcados[claveRevision(x)] = true; });
         v.querySelectorAll('input.marca-fila').forEach(function (c) { c.checked = !quitar; });
         pintarBarras();
+        // (2-dic-2026, accesibilidad) el botón se vuelve a pintar: el foco se queda en él y el lector dice cuántos hay marcados
+        var otra = barras[nb] && barras[nb].querySelector('.marcar-todos'); if (otra) otra.focus();
+        anunciar(quitar ? 'Ninguno marcado' : marcables.length + ' marcados');
       }));
       if (!n) { b.appendChild(h('span', { class: 'lote-estado' }, 'Marca varios documentos para decidir sobre todos a la vez.')); return; }
       b.appendChild(h('span', { class: 'lote-estado', role: 'status' }, n === 1 ? '1 marcado:' : n + ' marcados:'));
@@ -2598,8 +2632,13 @@ function vRevision(v, lista) {
           return rpc('panel_guardar_ficha', { p_empresa: x.empresa, p_hoja: x.hoja, p_id: x.id, p_cambios: {}, p_esperados: { estado: 'Revisar' }, p_revisar: true });
         }, seguros.length === 1 ? 'documento dado por revisado' : 'documentos dados por revisados');
       }));
+      if (sinFactura.length) b.appendChild(boton('Seguir esperando la factura (' + sinFactura.length + ')', 'lote-esperar', async function () {
+        if (!await confirmar('¿Seguir esperando la factura de ' + (sinFactura.length === 1 ? 'este albarán' : 'estos ' + sinFactura.length + ' albaranes') + '?\n\nSalen de esta lista y el programa volverá a avisar más adelante si la factura sigue sin llegar. No cambia nada más.', { si: 'Seguir esperando' })) return;
+        lanzar('Anotando', sinFactura, function (x) { return rpc('panel_posponer_aviso_albaran', { p_empresa: x.empresa, p_id: x.id }); },
+          sinFactura.length === 1 ? 'albarán sigue esperando su factura' : 'albaranes siguen esperando su factura');
+      }));
       if (descartables.length) b.appendChild(boton('Descartar (' + descartables.length + ')', 'peligro lote-descartar', async function () {
-        if (!await confirmar('¿Descartar ' + (descartables.length === 1 ? 'este documento' : 'estos ' + descartables.length + ' documentos') + '?\n\nNo se borran: quedan como Descartado y se pueden volver a ver en «Descartados».',
+        if (!await confirmar('¿Descartar ' + (descartables.length === 1 ? 'este documento' : 'estos ' + descartables.length + ' documentos') + '?\n\nNo se borran: quedan como Descartado y se pueden volver a ver en Facturas, Albaranes o Tickets, con el filtro «Descartados».',
           { si: 'Descartar', peligro: true })) return;
         lanzar('Descartando', descartables, function (x) {
           return x.hoja === 'tickets' ? rpc('panel_descartar_ticket', { p_id: x.id }) : rpc('panel_descartar', { p_empresa: x.empresa, p_hoja: x.hoja, p_id: x.id });
@@ -2617,10 +2656,10 @@ function vRevision(v, lista) {
       if (packsMarcados.length) {
         var papeles = packsMarcados.map(function (x) { return propuestas[x.empresa + '|' + x.id]; });
         b.appendChild(boton('Van juntos (' + papeles.length + ')', 'principal lote-juntar', async function () {
-          if (!await confirmar('¿Juntar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' con el albarán que propone el programa?\n\nCada uno queda como anexo del albarán que dice su fila. Se puede deshacer en la ficha con «Soltar del pack».',
+          if (!await confirmar('¿Juntar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' con el albarán que propone el programa?\n\nCada uno queda como anexo del albarán que dice su fila. Se puede deshacer justo después con «Deshacer», o más tarde en la ficha con «Soltar del pack».',
             { si: 'Van juntos' })) return;
           ocupado = true; pintarBarras();
-          juntarPapeles(papeles, propuestas).then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán'); });
+          juntarPapeles(papeles, propuestas).then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán', deshacerJuntar(r.bien)); });
         }));
         b.appendChild(boton('Son copias: descartar (' + papeles.length + ')', 'peligro lote-copias', async function () {
           if (!await confirmar('¿Descartar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' porque ' + (papeles.length === 1 ? 'es una copia' : 'son copias') + ' del albarán propuesto?\n\nSe descarta el papel de cada fila, NO el albarán con el que iría. No se borran: quedan como Descartado y se ven en Albaranes, en «Descartados».',
@@ -2671,7 +2710,8 @@ function vRevision(v, lista) {
       var casilla = h('input', { type: 'checkbox', class: 'marca-fila', 'aria-label': 'Marcar ' + x.id + ' (' + x.tipo + ')', 'data-foco': 'marca-' + clave });
       casilla.checked = !!S.marcados[clave];
       casilla.addEventListener('click', function (e) { e.stopPropagation(); });
-      casilla.addEventListener('change', function () { if (casilla.checked) S.marcados[clave] = true; else delete S.marcados[clave]; pintarBarras(); });
+      casilla.addEventListener('change', function () { if (casilla.checked) S.marcados[clave] = true; else delete S.marcados[clave]; pintarBarras();
+        var cuantosHay = elegidos().length; anunciar(cuantosHay === 1 ? '1 marcado' : cuantosHay + ' marcados'); });
       tr.cells[0].insertBefore(casilla, tr.cells[0].firstChild);
     });
     if (filas.length > 12) v.appendChild(barraLote());         // en una lista larga, los botones también al final
@@ -2830,10 +2870,30 @@ function seccionRelacionados(empresa, hoja, fila) {
   var lista = h('ul', { class: 'lista-relacionados' }), puestos = {};          // (clase propia: «lista-pack» es solo de los packs)
   var caja = h('fieldset', { class: 'seccion-ficha seccion-relacionados', hidden: 'hidden' }, [h('legend', {}, 'Documentos relacionados'),
     h('p', { class: 'ayuda-campo' }, 'Pulsa uno para abrirlo.'), lista]);
-  function poner(que, id, suHoja, suFila) {
+  function poner(que, id, suHoja, suFila, extra) {
     if (!id || id === fila.id_doc || puestos[id]) return;
     puestos[id] = true; caja.hidden = false;
-    lista.appendChild(h('li', {}, [h('span', { class: 'sub' }, que), enlaceDocumento(id, suHoja, suFila)])); ponerMiniaturas(lista);
+    lista.appendChild(h('li', {}, [h('span', { class: 'sub' }, que), enlaceDocumento(id, suHoja, suFila), extra ? ' ' : null, extra || null])); ponerMiniaturas(lista);
+  }
+  // (2-dic-2026) Dos facturas que el programa relaciona (mismo número, posible repetida): verlas una al lado de la otra.
+  // «Es repetido» descarta la que sobra con la misma función que el botón «Descartar» de su ficha. Solo si son de la misma empresa.
+  function compararFactura(otraId) {
+    return h('button', { type: 'button', class: 'boton comparar-boton comparar-factura', 'aria-label': 'Comparar con ' + otraId, title: 'Ver las dos facturas una al lado de la otra', onclick: function (e) {
+      abrirComparacion({ hoja: 'facturas', campos: CAMPOS_COMPARAR_FACTURA, empresa: empresa, foco: e.currentTarget,
+        este: { id: fila.id_doc, fila: fila }, otro: { id: otraId, fila: null },
+        // (revisión del 2-dic-2026) Desde una factura Descartada o Duplicada solo se compara. Y antes de descartar una se
+        // mira, en ese momento, que la que se queda cuenta: si no, las dos acabarían sin contar y el aviso diría lo contrario.
+        respuesta: !puedeSubir() || !VIVO(fila) ? null : { pregunta: '¿Es la misma factura dos veces?', motivo: '', cierra: true,
+          repetido: function (queda, sobra) {
+            return consulta(sb.from('facturas').select('estado').eq('empresa', empresa).eq('id_doc', queda).maybeSingle()).then(function (x) {
+              if (!x.data || !VIVO(x.data)) throw new Error('La factura ' + queda + ' está descartada o es un duplicado: no se ha descartado nada. Ábrela y pulsa «Recuperar» antes, o quédate con la otra.');
+              return rpc('panel_descartar', { p_empresa: empresa, p_hoja: 'facturas', p_id: sobra });
+            }).then(function () {
+              fichaSucia = null; cerrarModal(); avisoBreve('Factura ' + sobra + ' descartada: era la misma que ' + queda + '.'); cargar(false);
+            });
+          },
+          distintos: { texto: 'Son facturas distintas', ayuda: 'No se cambia nada: se decide en la ficha', hacer: null } } });
+    } }, 'Comparar');
   }
   if (hoja === 'albaranes') numerosCitados(fila.factura_vinculada).forEach(function (numero) {
     facturaPorNumero(numero, fila.nif, empresa).then(function (f) { if (f) poner('Su factura:', f.id_doc, 'facturas', f); }).catch(function () {});
@@ -2849,7 +2909,11 @@ function seccionRelacionados(empresa, hoja, fila) {
   var citados = (texto(fila.observaciones) + ' ' + texto(fila.motivo)).match(/\b[A-Z]{2,5}-[A-Z]?\d{2,5}\b/g) || [];
   citados = citados.filter(function (x, i) { return citados.indexOf(x) === i && x !== fila.id_doc && x !== fila.va_con; });
   if (citados.length) buscarDocumentos(citados).then(function (vistos) {
-    citados.forEach(function (x) { if (vistos[x]) poner('Nombrado en las notas:', x, vistos[x].hoja, vistos[x].fila); });
+    citados.forEach(function (x) {
+      if (!vistos[x]) return;
+      var comparable = hoja === 'facturas' && vistos[x].hoja === 'facturas' && vistos[x].fila.empresa === empresa;
+      poner('Nombrado en las notas:', x, vistos[x].hoja, vistos[x].fila, comparable ? compararFactura(x) : null);
+    });
   });
   return caja;
 }
@@ -4221,7 +4285,7 @@ function abrirComparacion(op) {
     doc.visor = visor; doc.pista = pista;
     doc.titular = function () {
       titulo.textContent = ''; titulo.appendChild(doc.fila || !doc.cargado ? etiquetaDocumento(hoja, doc.fila, doc.id)
-        : document.createTextNode(hoja === 'tickets' ? 'No se encuentra este ticket (puede que ya no exista).' : 'No se encuentra este albarán (puede que ya no exista).'));
+        : document.createTextNode(hoja === 'tickets' ? 'No se encuentra este ticket (puede que ya no exista).' : hoja === 'facturas' ? 'No se encuentra esta factura (puede que ya no exista).' : 'No se encuentra este albarán (puede que ya no exista).'));
     };
     return h('section', { class: 'comparar-doc', 'aria-label': rotulo + ' ' + doc.id }, [
       h('h4', {}, [h('span', { class: 'pill marca' }, rotulo), titulo, pista]),
@@ -4239,6 +4303,7 @@ function abrirComparacion(op) {
   }
   function visto(c, v) {                         // c[2]: cómo se enseña (euros, litros); la comparación se hace con el dato tal cual
     v = texto(v).trim();
+    if (c[0] === 'fecha_vencimiento') return vence(v);  // como en la ficha: día/mes/año, o «No consta»
     return !v ? '—' : c[0] === 'fecha' ? fecha(v) : c[2] === 'euros' && isFinite(Number(v)) ? euros(Number(v)) : c[2] === 'litros' && isFinite(Number(v)) ? litros(Number(v)) : v;
   }
   var datos = h('div', { class: 'comparar-datos' }, h('p', { class: 'sub' }, 'Cargando sus datos…'));
@@ -4331,6 +4396,8 @@ function abrirComparacion(op) {
 
 // (23-nov-2026) Comparar un ticket «Posible repetido de TCK-0001» con ese otro ticket: los datos que importan para
 // saber si es el mismo gasto. c[2]: cómo se enseña el dato
+var CAMPOS_COMPARAR_FACTURA = [['estado', 'Estado'], ['num_factura', 'Número'], ['fecha', 'Fecha'], ['tipo_factura', 'Tipo'], ['nombre', 'Cliente o proveedor'], ['nif', 'NIF'],
+  ['base_imponible', 'Base', 'euros'], ['cuota_iva', 'IVA', 'euros'], ['total', 'Total', 'euros'], ['fecha_vencimiento', 'Vencimiento'], ['concepto', 'Concepto']];
 var CAMPOS_COMPARAR_TICKET = [['fecha', 'Fecha'], ['hora', 'Hora'], ['comercio', 'Comercio'], ['nif', 'NIF del comercio'], ['total', 'Total', 'euros'],
   ['cuota_iva', 'IVA', 'euros'], ['litros', 'Litros', 'litros'], ['matricula', 'Matrícula'], ['numero', 'Número del ticket'], ['forma_pago', 'Forma de pago'], ['categoria', 'Categoría']];
 // La foto de un ticket: originales/AAAA-MM/<id>_<archivo> (el mes en que se leyó o el anterior). Si ya no está en la
@@ -4537,6 +4604,13 @@ function ficha(titulo, fila, contexto) {
         cargar(!document.getElementById('modal').classList.contains('abierto')); })
         .catch(function (e) { mensaje.textContent = mensajeError(e); mensaje.className = 'mensaje-ficha fallo'; ocupado(false); });
     } }, 'Descartar');
+    // (2-dic-2026) En un documento Descartado o Duplicado, «Guardar y marcar revisado» en realidad lo RECUPERA (vuelve a
+    // contar como Procesado): ahora el botón lo dice, y «Descartar» no se enseña (ya lo está).
+    if (hoja !== 'revision' && (base.estado === 'Descartado' || base.estado === 'Duplicado')) {
+      marcar.textContent = 'Recuperar (vuelve a contar como procesado)';
+      marcar.title = 'Lo saca de ' + (base.estado === 'Duplicado' ? 'Duplicado' : 'Descartado') + ' y lo deja como Procesado, con los datos que se ven aquí';
+      if (base.estado === 'Descartado') descartar.hidden = true;        // un Duplicado todavía se puede descartar
+    }
     // Revisión manual: volver a leer el documento tal como llegó (sin tacharlo a mano)
     var releer = null;
     if (hoja === 'revision' && base.estado === 'Reintentar') {
@@ -5250,6 +5324,7 @@ function vistaRapida(tr) {
   function mostrar(k) {
     i = k; var f = filas[i], boton = f.querySelector('.abrir-fila'), caja = f.querySelector('.mini'), mio = ++turno;
     titulo.textContent = (boton ? boton.getAttribute('aria-label') || '' : '').replace(/^Abrir /, '') + '  (' + (i + 1) + ' de ' + filas.length + ')';
+    img.alt = 'Vista previa de la copia tachada de ' + titulo.textContent;
     img.hidden = true; img.classList.remove('pequena'); nota.textContent = 'Abriendo…';
     f.scrollIntoView({ block: 'nearest' });
     urlVistaPrevia(caja && HUELLAS_VISTAS[caja.getAttribute('data-id')]).then(function (url) {
@@ -5348,6 +5423,10 @@ document.addEventListener('keydown', function (e) {
   var conFicha = document.getElementById('modal').classList.contains('abierto');
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); if (!conFicha) abrirBuscador(); return; }
   if (conFicha) return;
+  // (2-dic-2026, accesibilidad) la vista rápida solo salía con el ratón encima: con el foco en una fila, la tecla V la enseña
+  if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey && !e.altKey && e.target && e.target.matches && e.target.matches('.abrir-fila') && e.target.closest('tr')) {
+    e.preventDefault(); vistaRapida(e.target.closest('tr')); return;
+  }
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && filaBajoElRaton && filaBajoElRaton.isConnected && Date.now() - ultimoRatonEnFila < 4000
       && filaBajoElRaton.matches(':hover') && !(e.target && e.target.closest && e.target.closest('input,textarea,select,[contenteditable]'))
       // (2-dic-2026, accesibilidad) con el foco en un botón o un enlace que NO es de esa fila, la barra pulsa ese botón, como siempre
