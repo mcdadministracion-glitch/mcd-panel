@@ -2292,7 +2292,11 @@ var MOTIVOS_REVISION = [
   [/no se pudo leer tras|error interno del programa/, 'El programa no pudo leerlo']
 ];
 function motivosDe(x) {
-  if (x.tipo === 'Pack por confirmar' || x.tipo === 'Albarán sin factura') return [];
+  if (x.tipo === 'Pack por confirmar') {
+    var pp = PROPUESTA_PACK_RE.exec(texto(x.motivo));
+    return pp ? ['Pack: ' + NOMBRE_FUERZA[fuerzaPack(pp[2] || '')][0].toLowerCase()] : [];
+  }
+  if (x.tipo === 'Albarán sin factura') return [];
   var t = sinTildes(x.motivo);
   return MOTIVOS_REVISION.filter(function (r) { return r[0].test(t); }).map(function (r) { return r[1]; });
 }
@@ -2409,10 +2413,12 @@ function tarjetaEmpresasNuevas(v, lista) {
         }))]);
     }));
     var estado = h('span', { class: 'lote-estado', role: 'status' });
-    var hacer = h('button', { type: 'button', class: 'boton revisar', id: 'aceptarEmpresasNuevas', onclick: function () {
+    var hacer = h('button', { type: 'button', class: 'boton revisar', id: 'aceptarEmpresasNuevas', onclick: async function () {
       var facturas = [];
       casillas.forEach(function (c) { if (c[0].checked) facturas = facturas.concat(c[1]); });
       if (!facturas.length) { estado.textContent = 'Marca primero las empresas que conoces.'; return; }
+      if (!await confirmar('¿Dar por revisadas ' + (facturas.length === 1 ? 'la factura' : 'las ' + facturas.length + ' facturas') + ' de las empresas marcadas?\n\nA partir de ahora el programa ya no parará las facturas de esas empresas por ser nuevas. Marca solo empresas que conoces.',
+        { si: 'Sí, las conozco', focoEnNo: true })) return;
       hacer.disabled = true; casillas.forEach(function (c) { c[0].disabled = true; });
       enCadena(facturas, function (f) {
         return rpc('panel_guardar_ficha', { p_empresa: f.x.empresa, p_hoja: 'facturas', p_id: f.x.id, p_cambios: {}, p_esperados: { estado: 'Revisar' }, p_revisar: true });
@@ -2435,7 +2441,25 @@ function tarjetaEmpresasNuevas(v, lista) {
 function tarjetasDePacks(v, propuestas) {
   var grupos = gruposDePacks(propuestas); if (!grupos.length) return;
   var fuertes = Object.keys(propuestas).map(function (k) { return propuestas[k]; }).filter(function (p) { return p.fuerza === 'fuerte'; });
-  var caja = h('section', { class: 'grupos-pack' }), ids = [];
+  var caja = h('section', { class: 'grupos-pack' }), ids = [], estados = {};
+  // (2-dic-2026, petición de la persona) Descartar un papel como COPIA desde aquí, sin abrir su ficha: la misma función
+  // del servidor que «Es el mismo papel repetido» de la ficha (panel_descartar). Se descarta el papel de la fila y se
+  // queda el albarán con el que iría. «Deshacer» solo cuando es exacto: el papel estaba en Procesado y no llevaba anexos.
+  async function descartarCopia(p, boton) {
+    if (!await confirmar('¿Descartar ' + p.id + ' porque es el mismo papel que ' + p.a + '?\n\nSe queda ' + p.a + '. El descartado no se borra: queda como Descartado y se ve en Albaranes, en «Descartados».',
+      { si: 'Descartar la copia', peligro: true })) return;
+    boton.disabled = true;
+    rpc('panel_descartar', { p_empresa: p.empresa, p_hoja: 'albaranes', p_id: p.id }).then(function (r) {
+      var sueltos = r && r.anexos_sueltos ? ' Se han soltado los papeles que iban con él (' + r.anexos_sueltos + ').' : '';
+      var exacto = estados[p.id] === 'Procesado' && !(r && r.anexos_sueltos);
+      avisoBreve('Descartado ' + p.id + ': era el mismo papel que ' + p.a + '.' + sueltos, null, exacto ? { texto: 'Deshacer', hacer: function () {
+        rpc('panel_guardar_ficha', { p_empresa: p.empresa, p_hoja: 'albaranes', p_id: p.id, p_cambios: {}, p_esperados: { estado: 'Descartado' }, p_revisar: true })
+          .then(function () { avisoBreve('Deshecho: ' + p.id + ' vuelve a estar como antes.'); cargar(false); })
+          .catch(function (err) { avisoBreve(mensajeError(err), 'aviso'); });
+      } } : null);
+      cargar(false);
+    }).catch(function (err) { boton.disabled = false; avisoBreve(mensajeError(err), 'aviso'); });
+  }
   function enlace(id, empresa) {
     ids.push(id);
     return h('button', { type: 'button', class: 'boton enlace', 'data-doc': id, title: 'Abrir ese albarán', onclick: function () { abrirDocumento(id, 'albaranes', empresa); } }, id);
@@ -2455,7 +2479,10 @@ function tarjetasDePacks(v, propuestas) {
       casillas.push([casilla, p]);
       var razon = p.motivo.split(p.a).join('ese albarán');
       return h('li', {}, [casilla, ' ', enlace(p.id, p.empresa), ' ', h('span', { class: 'pill ' + NOMBRE_FUERZA[p.fuerza][1] }, NOMBRE_FUERZA[p.fuerza][0]),
-        h('span', { class: 'nota-lote' }, ' ' + razon + (p.a === g.raiz ? '' : ' (iría con ' + p.a + ')'))]);
+        h('span', { class: 'nota-lote' }, ' ' + razon + (p.a === g.raiz ? '' : ' (iría con ' + p.a + ')')), ' ',
+        h('button', { type: 'button', class: 'boton enlace suelto es-copia', 'data-copia': p.id, 'aria-label': 'Es una copia: descartar ' + p.id,
+          title: 'Este papel es la misma hoja que ' + p.a + ' (repetida): se descarta este y se queda aquel', onclick: function (e) { descartarCopia(p, e.currentTarget); } },
+          'Es una copia: descartarla')]);
     }));
     function marcados() { return casillas.filter(function (c) { return c[0].checked; }).map(function (c) { return c[1]; }); }
     var estado = h('span', { class: 'lote-estado', role: 'status' });
@@ -2483,6 +2510,7 @@ function tarjetasDePacks(v, propuestas) {
   buscarDocumentos(ids, ['albaranes']).then(function (vistos) {
     [].forEach.call(caja.querySelectorAll('[data-doc]'), function (e) {
       var d = vistos[e.getAttribute('data-doc')]; if (!d) return;
+      estados[d.fila.id_doc] = d.fila.estado;
       e.textContent = ''; e.appendChild(etiquetaDocumento('albaranes', d.fila, d.fila.id_doc));
     });
   });
@@ -2538,8 +2566,9 @@ function vRevision(v, lista) {
   function elegidos() { return marcables.filter(function (x) { return S.marcados[claveRevision(x)]; }); }
   function pintarBarras() {
     var e = elegidos(), n = e.length;
-    var revisables = e.filter(function (x) { return x.tipo === 'Factura a revisar' || x.tipo === 'Albarán a revisar'; });
-    var seguros = revisables.filter(function (x) { return !NO_EN_LOTE.test(sinTildes(x.motivo)); });
+    var revisables = e.filter(function (x) { return x.tipo === 'Factura a revisar' || x.tipo === 'Albarán a revisar' || x.tipo === 'Ticket a revisar'; });
+    // (2-dic-2026) los tickets también, con la misma función que su ficha; un ticket del que no se lee el total es un aviso de importes
+    var seguros = revisables.filter(function (x) { var m = sinTildes(x.motivo); return !NO_EN_LOTE.test(m) && !(x.hoja === 'tickets' && /no se lee el total/.test(m)); });
     var descartables = e.filter(function (x) { return x.tipo !== 'Pack por confirmar'; });
     var packsMarcados = e.filter(function (x) { return x.tipo === 'Pack por confirmar' && propuestas[x.empresa + '|' + x.id]; });
     function boton(textoBoton, clase, hacer) { return h('button', { type: 'button', class: 'boton ' + clase, disabled: ocupado ? 'disabled' : null, onclick: hacer }, textoBoton); }
@@ -2565,6 +2594,7 @@ function vRevision(v, lista) {
           (fuera ? ' ' + fuera + ' no se toca' + (fuera === 1 ? '' : 'n') + ': lleva' + (fuera === 1 ? '' : 'n') + ' un aviso de cuenta bancaria, de repetido o de importes y hay que abrirlo' + (fuera === 1 ? '' : 's') + '.' : ''),
           { si: 'Dar por revisados', focoEnNo: true })) return;
         lanzar('Guardando', seguros, function (x) {
+          if (x.hoja === 'tickets') return rpc('panel_guardar_ticket', { p_id: x.id, p_cambios: {}, p_revisado: true });
           return rpc('panel_guardar_ficha', { p_empresa: x.empresa, p_hoja: x.hoja, p_id: x.id, p_cambios: {}, p_esperados: { estado: 'Revisar' }, p_revisar: true });
         }, seguros.length === 1 ? 'documento dado por revisado' : 'documentos dados por revisados');
       }));
@@ -2591,6 +2621,12 @@ function vRevision(v, lista) {
             { si: 'Van juntos' })) return;
           ocupado = true; pintarBarras();
           juntarPapeles(papeles, propuestas).then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán'); });
+        }));
+        b.appendChild(boton('Son copias: descartar (' + papeles.length + ')', 'peligro lote-copias', async function () {
+          if (!await confirmar('¿Descartar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' porque ' + (papeles.length === 1 ? 'es una copia' : 'son copias') + ' del albarán propuesto?\n\nSe descarta el papel de cada fila, NO el albarán con el que iría. No se borran: quedan como Descartado y se ven en Albaranes, en «Descartados».',
+            { si: 'Descartar las copias', peligro: true })) return;
+          lanzar('Descartando', papeles, function (q) { return rpc('panel_descartar', { p_empresa: q.empresa, p_hoja: 'albaranes', p_id: q.id }); },
+            papeles.length === 1 ? 'copia descartada' : 'copias descartadas');
         }));
         b.appendChild(boton('No van juntos (' + papeles.length + ')', 'lote-rechazar', async function () {
           if (!await confirmar('¿Anotar que ' + (papeles.length === 1 ? 'este papel no va' : 'estos ' + papeles.length + ' papeles no van') + ' con el albarán propuesto?\n\nEl programa no lo volverá a proponer.', { si: 'No van juntos' })) return;
@@ -4858,21 +4894,29 @@ function avisoBreve(texto, tipo, deshacer) {
   if (conDeshacer) {
     var botonDeshacer = h('button', { type: 'button', class: 'boton enlace aviso-deshacer', onclick: function () { botonDeshacer.disabled = true; quitar(true); deshacer.hacer(); } }, deshacer.texto || 'Deshacer');
     aviso.insertBefore(botonDeshacer, cerrar);
+    // (2-dic-2026, accesibilidad) con teclado no daba tiempo a llegar al botón: Alt+Z deshace mientras el aviso está a la vista
+    botonDeshacer.setAttribute('aria-keyshortcuts', 'Alt+Z');
+    botonDeshacer.title = 'Deshacer (Alt+Z)';
+    var teclaDeshacer = function (e) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'z' || e.key === 'Z') && aviso.isConnected && !botonDeshacer.disabled) { e.preventDefault(); botonDeshacer.click(); }
+    };
+    document.addEventListener('keydown', teclaDeshacer, true);
   }
+  function soltarTecla() { if (teclaDeshacer) document.removeEventListener('keydown', teclaDeshacer, true); }
   function quitar(ahora) {
-    clearTimeout(temporizador); if (!aviso.isConnected) return;
+    clearTimeout(temporizador); soltarTecla(); if (!aviso.isConnected) return;
     var teniaFoco = aviso.contains(document.activeElement);
     if (ahora) aviso.remove(); else { aviso.classList.add('saliendo'); setTimeout(function () { aviso.remove(); }, 400); }
     if (teniaFoco && focoPerdido() && document.getElementById('modal').classList.contains('abierto')) { var c = document.querySelector('#caja .cerrar-modal'); if (c) c.focus(); }
   }
   function programar() { clearTimeout(temporizador); temporizador = setTimeout(function () { if (!encima) quitar(false); }, SEGUNDOS_AVISO * (conDeshacer ? 2500 : 1000)); }
-  aviso.__parar = function () { clearTimeout(temporizador); };
+  aviso.__parar = function () { clearTimeout(temporizador); soltarTecla(); };
   aviso.addEventListener('mouseenter', function () { encima = true; clearTimeout(temporizador); });
   aviso.addEventListener('mouseleave', function () { encima = aviso.contains(document.activeElement); if (!encima) programar(); });
   aviso.addEventListener('focusin', function () { encima = true; clearTimeout(temporizador); });
   aviso.addEventListener('focusout', function () { setTimeout(function () { encima = aviso.matches(':hover') || aviso.contains(document.activeElement); if (!encima) programar(); }, 0); });
   document.body.appendChild(aviso);
-  anunciar(texto);
+  anunciar(conDeshacer ? texto + ' Para deshacer, pulsa Alt+Z.' : texto);
   programar();
 }
 // (25-nov-2026, petición de la persona) Las preguntas y los avisos salen dentro de la web, no en la ventana del navegador.
@@ -5305,7 +5349,9 @@ document.addEventListener('keydown', function (e) {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); if (!conFicha) abrirBuscador(); return; }
   if (conFicha) return;
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && filaBajoElRaton && filaBajoElRaton.isConnected && Date.now() - ultimoRatonEnFila < 4000
-      && filaBajoElRaton.matches(':hover') && !(e.target && e.target.closest && e.target.closest('input,textarea,select,[contenteditable]'))) {
+      && filaBajoElRaton.matches(':hover') && !(e.target && e.target.closest && e.target.closest('input,textarea,select,[contenteditable]'))
+      // (2-dic-2026, accesibilidad) con el foco en un botón o un enlace que NO es de esa fila, la barra pulsa ese botón, como siempre
+      && !(e.target && e.target.closest && e.target.closest('button,a,[role=button],summary') && !filaBajoElRaton.contains(e.target))) {
     e.preventDefault(); e.stopPropagation(); vistaRapida(filaBajoElRaton);
   }
 }, true);

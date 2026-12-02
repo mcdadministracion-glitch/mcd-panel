@@ -334,6 +334,7 @@
   .chips button { border:1px solid var(--borde); background:var(--panel); color:var(--texto); border-radius:var(--radio-s); padding:var(--e1) var(--e2); font:600 var(--t-s)/1.2 var(--letra); cursor:pointer; min-height:40px; }
   .chips button:hover { border-color:var(--texto); }
   .chips button.activo { background:var(--asfalto); border-color:var(--asfalto); color:#fff; }
+  @media (prefers-color-scheme: dark) { .segmentos button.activo, .chips button.activo { background:var(--acento); border-color:var(--acento); color:var(--asfalto); } }
   .barra { display:flex; gap:var(--e15); flex-wrap:wrap; align-items:center; margin-bottom:var(--e2); }
   /* Tablas: nunca hay que deslizar. Sin barra por dentro (baja la página entera, la cabecera se queda
      arriba) y el texto largo pasa a la línea siguiente en vez de empujar la tabla hacia la derecha. */
@@ -641,6 +642,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js" integrity="sha384-GFr3yTh5lJznCbZfpTtXnwboFsxqtTQoeTZCRHhE0579KrRmlCzen5AA8ohaB5ug" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=v7cb7c1b"></script>
+<script src="app.js?v=v336c4b8"></script>
 </body>
 </html>
