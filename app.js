@@ -251,7 +251,7 @@ function fondoInerte(si, exceptoMas) {
 // (23-nov-2026, accesibilidad) El título de la pestaña del navegador dice en qué sección (o ficha) se está.
 // Nunca lleva el nombre de un documento (puede tener datos personales): como mucho el tipo y el ID.
 var NOMBRES_VISTA = { inicio: 'Inicio', facturas: 'Facturas', albaranes: 'Albaranes', revision: 'Por revisar', todo: 'Todo por días', combustible: 'Combustible', tickets: 'Tickets',
-  documentos: 'Archivos', negocio: 'Vencimientos y costes', usuarios: 'Usuarios', historial: 'Historial' };
+  documentos: 'Archivos', negocio: 'Vencimientos y costes', camiones: 'Camiones', usuarios: 'Usuarios', historial: 'Historial' };
 function tituloPagina(t) { document.title = (t || NOMBRES_VISTA[S.vista] || 'Panel') + ' · MCD'; }
 // (23-nov-2026, accesibilidad) Mensajes debajo de un formulario: un error se anuncia en el momento (role="alert");
 // lo demás, cuando el lector termine lo que está diciendo (role="status").
@@ -370,8 +370,8 @@ async function consultaTodo(crear, maximo) {
 // ---------------------------------------------------------------------
 var EMPRESAS = [];
 var S = { vista: 'inicio', todoPor: 'subida', todoDias: 7, empresa: null, todasEmpresas: true, buscar: '', filtro: 'Activos', periodo: '', periodoComb: 'mes', periodoTck: '', estadoTck: '', catTck: 'comidas', gasTck: 'nieves', tablaComb: '', sentido: 'recibidos', pagina: 1, carpeta: '', mes: mesActual(), datos: null, pendientes: 0, rol: null, usuario: null, denegado: false,
-  periodoHis: 'mes', tipoHis: 'cambios', usuarioHis: '', empresaHis: '' };
-var VISTAS = [['inicio', 'Inicio'], ['facturas', 'Facturas'], ['albaranes', 'Albaranes'], ['revision', 'Por revisar'], ['todo', 'Todo por días'], ['combustible', 'Combustible'], ['tickets', 'Tickets'], ['documentos', 'Archivos'], ['negocio', 'Vencimientos']];
+  periodoHis: 'mes', tipoHis: 'cambios', usuarioHis: '', empresaHis: '', buscarCam: '', conIva: false };
+var VISTAS = [['inicio', 'Inicio'], ['facturas', 'Facturas'], ['albaranes', 'Albaranes'], ['revision', 'Por revisar'], ['todo', 'Todo por días'], ['combustible', 'Combustible'], ['tickets', 'Tickets'], ['documentos', 'Archivos'], ['negocio', 'Vencimientos'], ['camiones', 'Camiones']];
 var temporizadorBusqueda = null, secuenciaCarga = 0;
 
 // ---------------------------------------------------------------------
@@ -677,6 +677,7 @@ function iconoPanel(vista) {
     tickets:'M6 2h12v20l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 22z M9 7h6 M9 11h6 M9 15h4',
     historial:'M12 21a9 9 0 1 0 0-18 9 9 0 1 0 0 18 M12 7v5l3 2',
     camara:'M3 8h4l2-3h6l2 3h4v11H3z M12 17a4 4 0 1 0 0-8 4 4 0 1 0 0 8',
+    camiones:'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-2.5z',
     excel:'M4 3h11l5 5v13H4z M14 3v6h6 M8 12l5 6 M13 12l-5 6', mas:'M4 6h16 M4 12h16 M4 18h16', subir:'M12 16V4 M7 9l5-5 5 5 M4 15v5h16v-5', usuarios:'M8 11a4 4 0 1 0 0-8 4 4 0 1 0 0 8 M2 21v-3a6 6 0 0 1 12 0v3 M16 7a3 3 0 0 1 0 6 M17 16a5 5 0 0 1 5 5'
   };
   var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
@@ -699,7 +700,7 @@ function seccionesDelMenu() {
 // mismo aspecto que el panel. Antes era el desplegable del sistema, que cada teléfono pinta a su manera (18-nov-2026).
 var EN_LA_BARRA = ['inicio', 'revision'];
 var AYUDA_SECCION = { facturas: 'Emitidas y recibidas', albaranes: 'Y sus packs', todo: 'Todo lo que entra, día a día', combustible: 'Precios y repostajes', tickets: 'Comidas, peajes, gasolina',
-  documentos: 'Los archivos guardados', negocio: 'Cobros y pagos', usuarios: 'Quién puede entrar', historial: 'Quién hizo qué' };
+  documentos: 'Los archivos guardados', negocio: 'Cobros y pagos', camiones: 'Recambios por matrícula', usuarios: 'Quién puede entrar', historial: 'Quién hizo qué' };
 function cerrarHojaMas(conFoco) {
   var hoja = document.getElementById('hojaMas'); if (!hoja) return;
   hoja.remove();
@@ -927,7 +928,7 @@ window.addEventListener('storage', function (e) {
 function cargar(mostrarCargando, conservarBarra, forzar) {
   if (S.denegado || !S.rol && S.vista !== 'inicio') return;
   var solicitud = { numero: ++secuenciaCarga, vista: S.vista, empresa: S.empresa, todasEmpresas: !!S.todasEmpresas, sentido: S.sentido, carpeta: S.carpeta, mes: S.mes, pagina: S.pagina, buscar: S.buscar, filtro: S.filtro, periodo: S.periodo, cliente: S.cliente || '', periodoComb: S.periodoComb, periodoTck: S.periodoTck, estadoTck: S.estadoTck,
-    periodoHis: S.periodoHis, tipoHis: S.tipoHis, usuarioHis: S.usuarioHis, empresaHis: S.empresaHis, todoPor: S.todoPor, todoDias: S.todoDias };
+    periodoHis: S.periodoHis, tipoHis: S.tipoHis, usuarioHis: S.usuarioHis, empresaHis: S.empresaHis, todoPor: S.todoPor, todoDias: S.todoDias, buscarCam: S.buscarCam };
   var vista = document.getElementById('vista');
   if (mostrarCargando) {
     // (23-nov-2026, accesibilidad) «Cargando…» borra lo de debajo: se apunta antes qué control tenía el foco para
@@ -951,6 +952,7 @@ function cargar(mostrarCargando, conservarBarra, forzar) {
     rpc('panel_caducidades', { p_empresa: solicitud.empresa }).catch(function () { return null; })]).then(function (rs) {
     var d = rs[0]; if (d) d.caducidades = rs[1]; return d;                   // null = no se han podido leer (SQL sin pegar)
   });
+  else if (solicitud.vista === 'camiones') promesa = rpc('panel_camiones', { p_buscar: solicitud.buscarCam || '' });
   else promesa = cargarCarpeta(solicitud.carpeta);
   promesa.then(function (d) {
     if (solicitud.numero !== secuenciaCarga) return;
@@ -1041,17 +1043,18 @@ function pintar() {
   try { if (clave && activo && typeof activo.selectionStart === 'number') cursor = [activo.selectionStart, activo.selectionEnd]; } catch (e) { cursor = null; }
   var vista = document.getElementById('vista'); vista.textContent = ''; formularioTocado = false;
   var titulos = { inicio: 'Hola' + (S.usuario && S.usuario.nombre ? ', ' + S.usuario.nombre.split(' ')[0] : ''), facturas: 'Facturas', albaranes: 'Albaranes',
-    revision: 'Por revisar', todo: 'Todo por días', combustible: 'Combustible', tickets: 'Tickets', documentos: 'Archivos', negocio: 'Vencimientos y costes', usuarios: 'Usuarios del panel', historial: 'Historial de cambios' };
+    revision: 'Por revisar', todo: 'Todo por días', combustible: 'Combustible', tickets: 'Tickets', documentos: 'Archivos', negocio: 'Vencimientos y costes', camiones: 'Camiones', usuarios: 'Usuarios del panel', historial: 'Historial de cambios' };
   var ayudas = { inicio: 'Esto es lo que hay hoy en el sistema.', facturas: 'Recibidas: las de proveedores. Emitidas: las que hacéis a vuestros clientes. Pulsa una para verla o corregirla.',
     albaranes: 'Recibidos: los de proveedores. Emitidos: los que hacéis vosotros. Pulsa uno para verlo.', revision: 'Lo que el programa no ha podido dar por bueno. Ábrelo, corrige lo que haga falta y márcalo como revisado.',
     combustible: 'Cada repostaje de las facturas de gasolinera comparado con el precio de ese día en la tabla que llega por correo.',
     tickets: 'Comidas, peajes, gasolina y otros gastos, por año y mes. Sube la foto y se lee sola. La gasolina de ' + NOMBRE_GASOLINERA_TABLA + ' y la de otras gasolineras van por separado.',
     todo: 'Todos los documentos que han entrado (facturas, albaranes, tickets y lo que está por clasificar), juntos y separados solo por días.',
     documentos: 'Los originales y las copias tachadas que se enviaron a la IA.', negocio: 'Pagos y cobros vencidos, coste por camión y movimientos del mes.',
+    camiones: 'Lo que se ha comprado para cada camión (recambios y taller), con su justificante. Busca por matrícula y pulsa un camión para ver su ficha.',
     usuarios: 'Quién puede entrar al panel. El acceso es solo por invitación.',
     historial: 'Quién ha cambiado qué y cuándo: lo que hacen las personas en el panel y lo que hace el programa solo. Nadie puede borrarlo ni modificarlo; se guarda 2 años (protección de datos).' };
   if (S.vista !== 'inicio') vista.appendChild(h('div', { class: 'cab-vista' }, [h('div', {}, [h('h1', {}, titulos[S.vista]), h('p', { class: 'sub' }, ayudas[S.vista])])]));
-  ({ inicio: vInicio, facturas: vFacturas, albaranes: vAlbaranes, revision: vRevision, todo: vTodo, combustible: vCombustible, tickets: vTickets, documentos: vDocumentos, usuarios: vUsuarios, negocio: vNegocio, historial: vHistorial })[S.vista](vista, S.datos);
+  ({ inicio: vInicio, facturas: vFacturas, albaranes: vAlbaranes, revision: vRevision, todo: vTodo, combustible: vCombustible, tickets: vTickets, documentos: vDocumentos, usuarios: vUsuarios, negocio: vNegocio, camiones: vCamiones, historial: vHistorial })[S.vista](vista, S.datos);
   // (23-nov-2026, accesibilidad) Después de pintar: el título de la pestaña y el foco donde estaba. Nunca se mueve el foco si
   // hay una ficha (o la hoja «Más») abierta ni si alguien lo tiene en otro sitio (por ejemplo, escribiendo en otro campo).
   if (!hayVentanaAbierta()) {
@@ -3350,6 +3353,202 @@ function descargar(ruta, nombre) {
 // ---------------------------------------------------------------------
 // NEGOCIO
 // ---------------------------------------------------------------------
+// ---------------------------------------------------------------------
+// CAMIONES (3-dic-2026, encargo de la persona): una ficha por matrícula con los recambios comprados.
+// Las filas las pone el programa (camiones.py); aquí solo se ven y, con rol Revisor o más, se pone la matrícula de una
+// pieza o se dice si un albarán y una factura son la misma compra (panel_recambio_matricula / panel_recambio_enlace).
+// Importes: sin IVA por defecto; el selector enseña los mismos con IVA. Solo se suma lo fiable: lo que no se puede
+// repartir sin inventarlo se dice, no se reparte.
+// ---------------------------------------------------------------------
+function puedeCambiarCamiones() { return S.rol === 'Revisor' || S.rol === 'Administrador'; }
+function nombreEmpresaCamion(clave, mapa) {
+  if (!clave) return 'Sin saber todavía';
+  var e = mapa && mapa[clave];
+  return (e && e.nombre || clave) + (e && e.historica ? ' (histórica)' : '');
+}
+function selectorIva(alCambiar, foco) {
+  var sel = h('select', { 'aria-label': 'Importes', 'data-foco': foco }, [h('option', { value: 'no' }, 'Sin IVA'), h('option', { value: 'si' }, 'Con IVA')]);
+  sel.value = S.conIva ? 'si' : 'no';
+  sel.addEventListener('change', function () { S.conIva = sel.value === 'si'; alCambiar(); });
+  return h('label', { class: 'campo-corto' }, ['Importes', sel]);
+}
+function importeRecambio(r) {
+  var v = S.conIva ? r.total : r.base;
+  if (r.importe_en === 'linea' && v !== null && v !== undefined) return euros(v) + (r.cuenta ? '' : ' (no se suma)');
+  if (r.importe_en === 'linea' && S.conIva && r.base !== null && r.base !== undefined) return 'IVA no conocido';
+  if (r.importe_en === 'documento') return 'En la factura entera';
+  if (r.importe_en === 'sin_repartir') return 'Sin repartir (varios camiones)';
+  if (r.importe_leido !== null && r.importe_leido !== undefined) return euros(r.importe_leido) + ' leído, sin comprobar';
+  return '—';
+}
+function vCamiones(v, d) {
+  var buscar = h('input', { type: 'search', placeholder: '1234 BCD', maxlength: '14', 'data-foco': 'cam-buscar', autocomplete: 'off' });
+  buscar.value = S.buscarCam || '';
+  function buscarYa() { S.buscarCam = buscar.value.trim(); cargar(true); }
+  buscar.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); buscarYa(); } });
+  v.appendChild(h('div', { class: 'barra' }, [h('label', { class: 'campo-corto' }, ['Matrícula', buscar]),
+    h('button', { type: 'button', class: 'boton', 'data-foco': 'cam-buscar-boton', onclick: buscarYa }, 'Buscar'),
+    S.buscarCam ? h('button', { type: 'button', class: 'boton secundario', 'data-foco': 'cam-quitar', onclick: function () { S.buscarCam = ''; cargar(true); } }, 'Ver todos') : null,
+    selectorIva(pintar, 'cam-iva')]));
+  var avisos = [];
+  if (d.por_asignar) avisos.push(h('li', {}, [h('button', { type: 'button', class: 'boton enlace', 'data-foco': 'cam-por-asignar', onclick: function () { abrirCamion(''); } },
+    d.por_asignar + (d.por_asignar === 1 ? ' pieza espera' : ' piezas esperan') + ' su matrícula'), ' (no salen en ningún camión hasta que se ponga).']));
+  if ((d.dudosas || []).length) avisos.push(h('li', {}, [h('button', { type: 'button', class: 'boton enlace', 'data-foco': 'cam-dudosas', onclick: function () { abrirDudosas(); } },
+    d.dudosas.length + (d.dudosas.length === 1 ? ' albarán puede' : ' albaranes pueden') + ' ir en una factura: confírmalo'), ' (mientras, no se suman).']));
+  if (d.sin_repartir) avisos.push(h('li', {}, d.sin_repartir + (d.sin_repartir === 1 ? ' factura es' : ' facturas son') + ' de varios camiones y con descuento o sin detalle: su importe no se reparte (sale en la ficha de cada camión).'));
+  if (avisos.length) v.appendChild(h('div', { class: 'tarjeta' }, [h('h2', { class: 'subtitulo' }, 'Para mirar'), h('ul', {}, avisos)]));
+  var lista = d.camiones || [];
+  v.appendChild(h('p', { class: 'contador sub' }, lista.length + (lista.length === 1 ? ' camión' : ' camiones') + (S.buscarCam ? ' con «' + S.buscarCam + '»' : '')));
+  tabla(v, ['Matrícula', { t: 'Piezas', num: 1 }, { t: 'Justificantes', num: 1 }, { t: S.conIva ? 'Gasto con IVA' : 'Gasto sin IVA', num: 1 }, 'Sin importe comprobado', 'Última compra', 'Empresa'],
+    lista.map(function (c) {
+      var gasto = S.conIva ? c.total : c.base;
+      return { clave: 'camion-' + c.matricula, tituloFicha: 'camión', abrir: function () { abrirCamion(c.matricula); },
+        celdas: [c.matricula, { t: String(c.piezas || 0), num: 1 }, { t: String(c.documentos || 0), num: 1 },
+          { t: gasto === null || gasto === undefined ? '—' : euros(gasto) + (S.conIva && c.sin_total ? ' (+' + c.sin_total + ' sin IVA conocido)' : ''), num: 1 },
+          c.sin_importe ? c.sin_importe + (c.sin_importe === 1 ? ' pieza' : ' piezas') : '—',
+          fecha(c.ultima) || '—', (c.empresas || []).map(function (e) { return nombreEmpresaCamion(e, d.empresas); }).join(', ') || '—'] };
+    }), 'camión', 'Camiones');
+}
+function abrirCamion(m) {
+  var titulo = m ? 'Camión ' + m : 'Piezas sin matrícula';
+  abrirModal(titulo, h('div', { class: 'cargando', role: 'status' }, 'Cargando…'), null, titulo);
+  fichaActual = { titulo: titulo, id: titulo, abrir: function () { abrirCamion(m); } };
+  var numero = secuenciaFicha;
+  rpc('panel_camion', { p_matricula: m || '' }).then(function (d) {
+    if (numero !== secuenciaFicha) return;
+    pintarCamion(d, m, titulo);
+  }).catch(function (e) { if (numero === secuenciaFicha) abrirModal('No se ha podido abrir el camión', h('p', {}, mensajeError(e))); });
+}
+function refrescarCamion(m) { abriendoDesdeFicha = true; var antes = historialFichas.slice(); abrirCamion(m); historialFichas = antes; }
+function irAJustificante(origen, empresa, id) {
+  irAOtraFicha(origen === 'factura' ? 'Factura' : 'Albarán', empresa, origen === 'factura' ? 'facturas' : 'albaranes', id);
+}
+function botonJustificante(origen, empresa, id, numero) {
+  return h('button', { type: 'button', class: 'boton enlace', 'aria-label': (origen === 'factura' ? 'Abrir la factura ' : 'Abrir el albarán ') + id, onclick: function () { irAJustificante(origen, empresa, id); } },
+    [(origen === 'factura' ? 'Factura ' : 'Albarán ') + (numero || id), numero ? h('small', { class: 'id-doc' }, ' ' + id) : null]);
+}
+function pintarCamion(d, m, titulo) {
+  var caja = h('div', { class: 'ficha-camion' });
+  var filas = d.filas || [];
+  var suman = filas.filter(function (r) { return r.cuenta && r.importe_en === 'linea'; });
+  var base = suman.reduce(function (t, r) { return t + (Number(r.base) || 0); }, 0);
+  var conTotal = suman.filter(function (r) { return r.total !== null && r.total !== undefined; });
+  var total = conTotal.reduce(function (t, r) { return t + (Number(r.total) || 0); }, 0);
+  var piezas = filas.filter(function (r) { return r.cuenta && r.es_pieza; });
+  var sinImporte = piezas.filter(function (r) { return !r.importe_en; }).length;
+  var sinSumar = filas.filter(function (r) { return !r.cuenta; }).length;
+  var cabecera = [h('p', {}, [h('b', {}, (S.conIva ? 'Gasto con IVA: ' : 'Gasto sin IVA: ') + euros(S.conIva ? total : base)),
+    ' · ' + piezas.length + (piezas.length === 1 ? ' pieza' : ' piezas')]),
+    S.conIva && conTotal.length < suman.length ? h('p', { class: 'sub' }, (suman.length - conTotal.length) + ' importe(s) sin IVA conocido no entran en el total con IVA.') : null,
+    sinImporte ? h('p', { class: 'sub' }, sinImporte + (sinImporte === 1 ? ' pieza no tiene' : ' piezas no tienen') + ' importe comprobado (albarán sin factura todavía): no se suman.') : null,
+    sinSumar ? h('p', { class: 'sub' }, sinSumar + (sinSumar === 1 ? ' fila no se suma' : ' filas no se suman') + ' (va en otra factura, está por revisar o falta confirmarla): mira la columna «Nota».') : null];
+  if (!m) cabecera = [h('p', {}, 'Piezas de facturas y albaranes del taller que no dicen de qué camión son. ' + (puedeCambiarCamiones() ? 'Pon la matrícula en cada una (o en todas las de un documento).' : 'Una persona con rol Revisor puede ponerles la matrícula.'))];
+  caja.appendChild(h('div', { class: 'barra' }, [selectorIva(function () { refrescarCamion(m); }, 'cam-ficha-iva')]));
+  cabecera.forEach(function (x) { if (x) caja.appendChild(x); });
+  var columnas = ['Fecha', 'Referencia', 'Pieza', { t: 'Cantidad', num: 1 }, { t: S.conIva ? 'Con IVA' : 'Sin IVA', num: 1 }, 'Proveedor', 'Empresa', 'Justificante', 'Nota'];
+  if (puedeCambiarCamiones()) columnas.push('Matrícula');
+  caja.appendChild(h('h3', {}, m ? 'Recambios' : 'Piezas sin matrícula'));
+  tabla(caja, columnas, filas.map(function (r) {
+    var justificante = h('span', {}, [botonJustificante(r.origen, r.empresa, r.id_doc, r.numero),
+      r.enlace_id && (r.enlace === 'cita' || r.enlace === 'persona') ? h('span', {}, [' → ', botonJustificante('factura', r.enlace_empresa, r.enlace_id, r.enlace_numero)]) : null]);
+    var celdas = [fecha(r.fecha) || '—', r.referencia || '—', r.es_pieza ? (r.descripcion || '—') : h('i', {}, r.descripcion || 'Factura entera'),
+      { t: r.cantidad === null || r.cantidad === undefined ? '—' : Number(r.cantidad).toLocaleString('es-ES'), num: 1 }, { t: importeRecambio(r), num: 1 },
+      r.proveedor || '—', nombreEmpresaCamion(r.receptora, d.empresas), justificante, notaRecambio(r, m)];
+    if (puedeCambiarCamiones()) celdas.push(r.es_pieza ? celdaMatricula(r, m) : '');
+    return { clave: 'rec-' + r.clave, celdas: celdas };
+  }), null, m ? 'Recambios del camión ' + m : 'Piezas sin matrícula');
+  if ((d.sin_repartir || []).length) {
+    caja.appendChild(h('h3', {}, 'Facturas de varios camiones (no se reparten)'));
+    caja.appendChild(h('p', { class: 'sub' }, 'Llevan un descuento o un cargo de toda la factura, así que no se sabe cuánto es de cada camión: se enseña el importe entero y no se suma en ninguno.'));
+    tabla(caja, ['Fecha', 'Justificante', 'Proveedor', { t: S.conIva ? 'Con IVA' : 'Sin IVA', num: 1 }], d.sin_repartir.map(function (r) {
+      var v = S.conIva ? r.total : r.base;
+      return { clave: 'rep-' + r.clave, celdas: [fecha(r.fecha) || '—', botonJustificante(r.origen, r.empresa, r.id_doc, r.numero), r.proveedor || '—', { t: v === null || v === undefined ? '—' : euros(v), num: 1 }] };
+    }), null, 'Facturas de varios camiones');
+  }
+  if ((d.dudosas || []).length) pintarDudosas(caja, d.dudosas, function () { refrescarCamion(m); });
+  var cab = document.getElementById('caja').querySelector('.cab');
+  var vieja = document.getElementById('caja'); vieja.textContent = ''; vieja.classList.add('camion-ancha');
+  vieja.appendChild(cab); vieja.appendChild(caja);
+}
+// La nota de la fila; si una persona ya dijo si el albarán y la factura son la misma compra, se puede volver a preguntar
+function notaRecambio(r, m) {
+  var texto = r.por_que || r.nota_importes || '';
+  if (!(r.origen === 'albaran' && r.decision && puedeCambiarCamiones())) return texto;
+  var msg = h('span', { class: 'mensaje', role: 'status' });
+  var boton = h('button', { type: 'button', class: 'boton pequeno secundario', 'aria-label': 'Volver a preguntar si el albarán ' + r.id_doc + ' va en la factura ' + (r.enlace_id || ''), onclick: function () {
+    boton.disabled = true;
+    rpc('panel_recambio_enlace', { p_empresa: r.empresa, p_id_doc: r.id_doc, p_decision: '' }).then(function () {
+      avisoBreve('Otra vez por confirmar: mientras, el albarán no se suma'); refrescarCamion(m);
+    }).catch(function (e) { boton.disabled = false; mensajeEn(msg, mensajeError(e), 'error'); });
+  } }, 'Volver a preguntar');
+  return h('span', {}, [texto ? texto + ' ' : '', boton, msg]);
+}
+function celdaMatricula(r, m) {
+  var celda = h('span', {});
+  function normal() {
+    celda.textContent = '';
+    celda.appendChild(h('span', {}, [r.matricula || 'Sin matrícula', r.matricula_persona ? h('small', {}, ' (puesta a mano)') : null, ' ']));
+    celda.appendChild(h('button', { type: 'button', class: 'boton pequeno secundario', 'data-foco': 'cam-mat-' + r.clave, 'aria-label': 'Cambiar la matrícula de ' + (r.descripcion || 'esta pieza'),
+      onclick: editar }, r.matricula ? 'Cambiar' : 'Poner'));
+  }
+  function editar() {
+    celda.textContent = '';
+    var entrada = h('input', { type: 'text', maxlength: '14', placeholder: '1234 BCD', 'aria-label': 'Matrícula de ' + (r.descripcion || 'esta pieza') });
+    entrada.value = r.matricula_persona || '';
+    var todas = h('input', { type: 'checkbox' });
+    var msg = h('div', { class: 'mensaje', role: 'status' });
+    fichaSucia = function () { return entrada.value.trim() !== (r.matricula_persona || ''); };
+    var guardar = h('button', { type: 'button', class: 'boton pequeno', onclick: function () {
+      guardar.disabled = true;
+      rpc('panel_recambio_matricula', { p_clave: r.clave, p_matricula: entrada.value.trim(), p_documento: todas.checked }).then(function (res) {
+        fichaSucia = null; avisoBreve(res && res.piezas > 1 ? 'Matrícula puesta en ' + res.piezas + ' piezas' : 'Matrícula guardada');
+        refrescarCamion(m);
+      }).catch(function (e) { guardar.disabled = false; mensajeEn(msg, mensajeError(e), 'error'); entrada.focus(); });
+    } }, 'Guardar');
+    var cancelar = h('button', { type: 'button', class: 'boton pequeno secundario', onclick: function () { fichaSucia = null; normal(); } }, 'Cancelar');
+    celda.appendChild(h('label', {}, ['Matrícula (vacío = la del documento)', entrada]));
+    if (!r.matricula_leida) celda.appendChild(h('label', { class: 'en-linea' }, [todas, ' También las demás piezas sin matrícula de este documento']));
+    celda.appendChild(h('span', {}, [guardar, ' ', cancelar])); celda.appendChild(msg);
+    entrada.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); guardar.click(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelar.click(); } });
+    entrada.focus();
+  }
+  normal();
+  return celda;
+}
+function pintarDudosas(contenedor, dudosas, alTerminar) {
+  contenedor.appendChild(h('h3', {}, 'Albaranes que pueden ir en una factura'));
+  contenedor.appendChild(h('p', { class: 'sub' }, 'Mismo taller, pocos días de diferencia y la misma matrícula, importe o pieza, pero ninguno cita al otro. Mientras no se confirme, el albarán no se suma (así nada cuenta dos veces).'));
+  dudosas.forEach(function (x) {
+    var msg = h('div', { class: 'mensaje', role: 'status' });
+    function decidir(dec, boton) {
+      boton.disabled = true;
+      rpc('panel_recambio_enlace', { p_empresa: x.empresa, p_id_doc: x.id_doc, p_decision: dec }).then(function () {
+        avisoBreve(dec === 'misma' ? 'Hecho: el albarán va en la factura y no se suma dos veces' : 'Hecho: se suman los dos');
+        alTerminar();
+      }).catch(function (e) { boton.disabled = false; mensajeEn(msg, mensajeError(e), 'error'); });
+    }
+    var botones = puedeCambiarCamiones() ? [h('button', { type: 'button', class: 'boton pequeno', onclick: function (e) { decidir('misma', e.currentTarget); } }, 'Es la misma compra'), ' ',
+      h('button', { type: 'button', class: 'boton pequeno secundario', onclick: function (e) { decidir('distinta', e.currentTarget); } }, 'Son compras distintas')] : [];
+    contenedor.appendChild(h('div', { class: 'tarjeta' }, [
+      h('p', {}, [botonJustificante('albaran', x.empresa, x.id_doc, x.numero), ' del ' + (fecha(x.fecha) || '—') + (x.importe_leido !== null && x.importe_leido !== undefined ? ' (' + euros(x.importe_leido) + ' leído)' : '') +
+        ((x.matriculas || []).length ? ' · ' + x.matriculas.join(', ') : '') + ' puede ir en la ', botonJustificante('factura', x.enlace_empresa, x.enlace_id, x.enlace_numero), ' del ' + (fecha(x.enlace_fecha) || '—') + '.']),
+      h('p', {}, botones), msg]));
+  });
+}
+function abrirDudosas() {
+  var titulo = 'Albarán o factura: ¿la misma compra?';
+  abrirModal(titulo, h('div', { class: 'cargando', role: 'status' }, 'Cargando…'), null, 'Coincidencias por confirmar');
+  fichaActual = { titulo: titulo, id: 'las coincidencias', abrir: abrirDudosas };
+  var numero = secuenciaFicha;
+  rpc('panel_camiones', { p_buscar: '' }).then(function (d) {
+    if (numero !== secuenciaFicha) return;
+    var caja = h('div', {});
+    if (!(d.dudosas || []).length) caja.appendChild(h('p', {}, 'No queda ninguna por confirmar.'));
+    else pintarDudosas(caja, d.dudosas, function () { abriendoDesdeFicha = true; var antes = historialFichas.slice(); abrirDudosas(); historialFichas = antes; });
+    var cab = document.getElementById('caja').querySelector('.cab');
+    var vieja = document.getElementById('caja'); vieja.textContent = ''; vieja.appendChild(cab); vieja.appendChild(caja);
+  }).catch(function (e) { if (numero === secuenciaFicha) abrirModal('No se han podido cargar', h('p', {}, mensajeError(e))); });
+}
 function vNegocio(v, d) {
   var empresa = h('select', { 'aria-label': 'Empresa', 'data-foco': 'neg-empresa' }, EMPRESAS.map(function (e) { return h('option', { value: e }, e); })); empresa.value = S.empresa;
   var mes = h('input', { type: 'month', 'aria-label': 'Mes', 'data-foco': 'neg-mes', placeholder: 'AAAA-MM', pattern: '\\d{4}-\\d{2}' }); mes.value = S.mes;
@@ -5123,7 +5322,9 @@ async function volverAFichaAnterior() {
   if (!historialFichas.length) return;
   if (fichaSucia && fichaSucia() && !await confirmar('Hay cambios sin guardar en esta ficha. ¿Volver sin guardarlos?', { si: 'Seguir sin guardar', peligro: true })) return;
   var anterior = historialFichas.pop(); if (!anterior) return;
-  fichaSucia = null; abriendoDesdeFicha = true; abrirFichaPorId(anterior.titulo, anterior.empresa, anterior.hoja, anterior.id);
+  fichaSucia = null; abriendoDesdeFicha = true;
+  if (anterior.abrir) anterior.abrir();        // (3-dic-2026) una ficha que no es un documento (la de un camión)
+  else abrirFichaPorId(anterior.titulo, anterior.empresa, anterior.hoja, anterior.id);
 }
 // pestana (opcional): lo que se pone en el título de la pestaña del navegador (si no, el tipo y el ID del documento)
 function abrirModal(titulo, contenido, extra, pestana) {
