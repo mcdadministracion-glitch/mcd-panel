@@ -162,7 +162,7 @@ function mensajeError(e) {
 }
 // Peticiones a las funciones del servidor: devuelven el dato o lanzan un error con texto claro
 function rpc(fn, args) {
-  if (/^panel_(guardar|descartar|juntar|soltar|rechazar|reintentar|clase)/.test(fn)) DOCUMENTOS_VISTOS = {};   // van a cambiar datos: los nombres se vuelven a pedir
+  if (/^panel_(guardar|descartar|juntar|soltar|rechazar|reintentar|clase|confirmar)/.test(fn)) DOCUMENTOS_VISTOS = {};   // van a cambiar datos: los nombres se vuelven a pedir
   return conLimite(sb.rpc(fn, args || {}).then(function (r) { if (r.error) throw new Error(r.error.message); return r.data; }));
 }
 // (25-nov-2026) Si el servidor no contesta, se dice a los 30 segundos en vez de dejar la pantalla esperando para siempre
@@ -355,13 +355,15 @@ function buscarDocumentos(ids, hojas) {
 }
 // Supabase devuelve como máximo 1000 filas por consulta: se piden por páginas hasta tenerlas todas.
 // "crear" es una función que devuelve la consulta nueva cada vez (con su order para que las páginas no se mezclen).
+// (2-dic-2026, auditoría) Si Supabase tiene un tope de filas MÁS BAJO que el paso, antes se paraba tras la primera página
+// creyendo que no había más. Ahora se avanza lo que de verdad llegó y se para con una página vacía.
 async function consultaTodo(crear, maximo) {
   var todas = [], desde = 0, paso = 1000; maximo = maximo || 50000;
   while (true) {
     var r = await consulta(crear().range(desde, desde + paso - 1)), d = r.data || [];
     todas = todas.concat(d);
-    if (d.length < paso || todas.length >= maximo) return { data: todas, error: null };
-    desde += paso;
+    if (!d.length || todas.length >= maximo) return { data: todas, error: null };
+    desde += d.length;
   }
 }
 
@@ -386,12 +388,24 @@ function rangoPeriodo(p) {
   if (p === 'trimestre') { var t = m - m % 3; return [iso(a, t), iso(a, t + 3)]; }
   if (p === 'anio') return [iso(a, 0), iso(a + 1, 0)];
   if (p === 'anio-1') return [iso(a - 1, 0), iso(a, 0)];
-  if (/^\d{4}-\d{2}$/.test(p || '')) { var y = Number(p.slice(0, 4)), n = Number(p.slice(5, 7)) - 1; return [iso(y, n), iso(y, n + 1)]; }
-  return null;
+  if (mesValido(p)) { var y = Number(p.slice(0, 4)), n = Number(p.slice(5, 7)) - 1; return [iso(y, n), iso(y, n + 1)]; }
+  // (2-dic-2026, auditoría) Solo «Cualquier fecha» ('') es «sin límite de fechas». Un periodo desconocido o un mes mal
+  // escrito («2026-13», «2026-00», el campo de mes vacío) NO se convierte en «todo el historial»: se para aquí, antes de consultar.
+  if (p == null || p === '') return null;
+  throw new Error('El periodo «' + String(p).slice(0, 20) + '» no es válido. Elige un mes del 01 al 12 (AAAA-MM).');
 }
+// Un mes escrito a mano: AAAA-MM con el mes del 01 al 12 y un año razonable (2000-2100)
+function mesValido(p) { var m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(p || ''); return !!m && +m[1] >= 2000 && +m[1] <= 2100; }
+// Las fechas exactas de un periodo, para decir ANTES de descargar qué se va a descargar
+function fechasDelPeriodo(p) {
+  var r = rangoPeriodo(p); if (!r) return 'todas las fechas, todo el historial';
+  var fin = new Date(r[1] + 'T00:00:00Z'); fin.setUTCDate(fin.getUTCDate() - 1);
+  return 'del ' + fechaCorta(r[0]) + ' al ' + fechaCorta(fin.toISOString().slice(0, 10));
+}
+function fechaCorta(iso) { return iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4); }
 function nombrePeriodo(p) {
   var x = PERIODOS.filter(function (o) { return o[0] === p; })[0];
-  return x ? x[1] : /^\d{4}-\d{2}$/.test(p || '') ? p.slice(5, 7) + '/' + p.slice(0, 4) : 'Cualquier fecha';
+  return x ? x[1] : mesValido(p) ? p.slice(5, 7) + '/' + p.slice(0, 4) : 'Cualquier fecha';
 }
 
 // ---------------------------------------------------------------------
@@ -643,10 +657,26 @@ function tarjetaExcelGestoria() {
   periodo.value = 'mes';
   // (23-nov-2026, accesibilidad) En Firefox y Safari el campo de mes es texto libre: se dice el formato (AAAA-MM)
   var mes = h('input', { type: 'month', 'aria-label': 'Mes del Excel (AAAA-MM)', placeholder: 'AAAA-MM', pattern: '\\d{4}-\\d{2}', hidden: 'hidden' }); mes.value = mesActual();
-  periodo.addEventListener('change', function () { mes.hidden = periodo.value !== 'elegir'; });
-  var estado = h('span', { class: 'estado-excel', role: 'status' });
+  var estado = h('span', { class: 'estado-excel', role: 'status', id: 'estado-excel-gestoria' });
+  // (2-dic-2026, auditoría) Antes de descargar se ve QUÉ se va a descargar: la empresa y las fechas exactas. Un mes vacío
+  // o mal escrito no es «Cualquier fecha»: se dice que falta el mes y no se consulta nada.
+  var alcance = h('p', { class: 'sub alcance-excel' });
+  function elegido() { return periodo.value === 'elegir' ? String(mes.value || '').trim() : periodo.value; }
+  function pintarAlcance() {
+    var p = elegido(), quien = empresa.value || 'todas las empresas';
+    if (periodo.value === 'elegir' && !mesValido(p)) { alcance.textContent = 'Falta el mes: escríbelo como AAAA-MM (por ejemplo ' + mesActual() + ').'; return; }
+    alcance.textContent = 'Se descargará: ' + quien + ' · ' + nombrePeriodo(p) + ' (' + fechasDelPeriodo(p) + ').';
+  }
+  periodo.addEventListener('change', function () { mes.hidden = periodo.value !== 'elegir'; pintarAlcance(); });
+  mes.addEventListener('input', pintarAlcance); mes.addEventListener('change', pintarAlcance); empresa.addEventListener('change', pintarAlcance);
   var boton = h('button', { type: 'button', class: 'boton descarga', onclick: async function () {
-    var p = periodo.value === 'elegir' ? mes.value : periodo.value, e = empresa.value;
+    var p = elegido(), e = empresa.value;
+    if (periodo.value === 'elegir' && !mesValido(p)) {
+      estado.textContent = p ? 'No se ha descargado: el mes «' + p.slice(0, 20) + '» no es válido. Escríbelo como AAAA-MM, con el mes del 01 al 12.'
+                             : 'No se ha descargado: falta el mes. Escríbelo como AAAA-MM (por ejemplo ' + mesActual() + ').';
+      campoConError(mes, 'estado-excel-gestoria'); return;
+    }
+    if (p === '' && !(await confirmar('Vas a descargar TODO el historial de ' + (e || 'todas las empresas') + ', sin límite de fechas. Puede tardar.\n\n¿Seguir?', { si: 'Descargar todo', no: 'Cancelar' }))) return;
     botonOcupado(boton, true); estado.textContent = 'Preparando…';
     try {
       var excel = await prepararExcel(), base = { empresa: e, filtro: 'Activos', buscar: '', periodo: p };
@@ -660,9 +690,10 @@ function tarjetaExcelGestoria() {
     } catch (err) { estado.textContent = 'No se ha descargado: ' + mensajeError(err); }
     finally { botonOcupado(boton, false); }
   } }, [iconoPanel('excel'), 'Descargar Excel']);
+  pintarAlcance();
   return h('section', { class: 'bloque tarjeta-excel', 'aria-label': 'Excel para la gestoría' }, [
     h('h2', {}, 'Excel para la gestoría'), h('p', { class: 'sub hueco-abajo' }, 'Resumen por empresa, facturas y albaranes del periodo, en un solo archivo.'),
-    h('div', { class: 'excel-campos' }, [h('label', {}, ['Empresa', empresa]), h('label', {}, ['Periodo', periodo, mes]), boton]), estado]);
+    h('div', { class: 'excel-campos' }, [h('label', {}, ['Empresa', empresa]), h('label', {}, ['Periodo', periodo, mes]), boton]), alcance, estado]);
 }
 
 function iconoPanel(vista) {
@@ -676,6 +707,7 @@ function iconoPanel(vista) {
     combustible:'M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16 M3 21h12 M7 8h4 M14 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0V8l-3-3',
     tickets:'M6 2h12v20l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 22z M9 7h6 M9 11h6 M9 15h4',
     historial:'M12 21a9 9 0 1 0 0-18 9 9 0 1 0 0 18 M12 7v5l3 2',
+    buscar:'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 1 0 0 13 M15.5 15.5 21 21',
     camara:'M3 8h4l2-3h6l2 3h4v11H3z M12 17a4 4 0 1 0 0-8 4 4 0 1 0 0 8',
     camiones:'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-2.5z',
     excel:'M4 3h11l5 5v13H4z M14 3v6h6 M8 12l5 6 M13 12l-5 6', mas:'M4 6h16 M4 12h16 M4 18h16', subir:'M12 16V4 M7 9l5-5 5 5 M4 15v5h16v-5', usuarios:'M8 11a4 4 0 1 0 0-8 4 4 0 1 0 0 8 M2 21v-3a6 6 0 0 1 12 0v3 M16 7a3 3 0 0 1 0 6 M17 16a5 5 0 0 1 5 5'
@@ -708,11 +740,23 @@ function cerrarHojaMas(conFoco) {
   var boton = document.querySelector('#menu .nav-mas');
   if (boton) { boton.setAttribute('aria-expanded', 'false'); boton.removeAttribute('aria-controls'); if (conFoco) boton.focus(); }
 }
+// (2-dic-2026, auditoría) Lo que va en «Más»: las secciones que no caben en la barra y, en pantallas estrechas (donde el
+// botón «Buscar» de la cabecera no se ve), el buscador general. Sin nada que poner, «Más» no se enseña.
+// (3-dic-2026, prototipo de diseño) La búsqueda general está siempre a la vista en la cabecera, también en el móvil (un
+// botón con lupa): ya no hace falta repetirla dentro de «Más». Esta condición ya no se cumple nunca.
+var ANCHO_SIN_BUSCAR = 'not all';
+function opcionesMas() {
+  var lista = seccionesDelMenu().filter(function (v) { return EN_LA_BARRA.indexOf(v[0]) < 0; });
+  if (hayBuscador() && window.matchMedia && window.matchMedia(ANCHO_SIN_BUSCAR).matches) lista.unshift(['__buscar', 'Buscar']);
+  return lista;
+}
 function abrirHojaMas() {
   if (document.getElementById('hojaMas')) { cerrarHojaMas(true); return; }             // pulsar "Más" otra vez la cierra
   // (23-nov-2026, accesibilidad) La hoja es una ventana (role="dialog"), no un menú: dentro hay botones normales y
   // la sección actual lleva aria-current. Antes se anunciaba como menú y el lector se perdía con el botón «Cerrar».
-  var opciones = seccionesDelMenu().filter(function (v) { return EN_LA_BARRA.indexOf(v[0]) < 0; }).map(function (v) {
+  var opciones = opcionesMas().map(function (v) {
+    if (v[0] === '__buscar') return h('button', { type: 'button', class: 'hoja-opcion hoja-buscar', onclick: function () { cerrarHojaMas(false); abrirBuscador(); } },
+      [iconoPanel('buscar'), h('span', { class: 'hoja-texto' }, [h('b', {}, 'Buscar'), h('small', {}, 'En todos los documentos')])]);
     return h('button', { type: 'button', class: 'hoja-opcion' + (S.vista === v[0] ? ' activo' : ''), 'aria-current': S.vista === v[0] ? 'page' : null,
       onclick: function () { cerrarHojaMas(false); irA(v[0]); } },
       [iconoPanel(v[0]), h('span', { class: 'hoja-texto' }, [h('b', {}, v[1]), AYUDA_SECCION[v[0]] ? h('small', {}, AYUDA_SECCION[v[0]]) : null])]);
@@ -734,11 +778,31 @@ function abrirHojaMas() {
   var boton = document.querySelector('#menu .nav-mas'); if (boton) { boton.setAttribute('aria-expanded', 'true'); boton.setAttribute('aria-controls', 'hojaMas'); }
   (hoja.querySelector('.hoja-opcion.activo') || opciones[0] || cerrar).focus();
 }
+// (3-dic-2026, prototipo de diseño) El menú lateral se pliega (solo iconos) con el botón de la cabecera, como en ChatGPT o
+// Claude. Solo en el ordenador: en el móvil el menú es la barra de abajo. Se recuerda en este navegador (un sí o no; nada
+// de los documentos).
+var CLAVE_MENU_PLEGADO = 'mcd-menu-plegado';
+function menuPlegado() { try { return localStorage.getItem(CLAVE_MENU_PLEGADO) === '1'; } catch (e) { return false; } }
+function ponerBotonPlegar() {
+  var b = document.getElementById('btnPlegar'); if (!b) return;
+  var hay = !!document.querySelector('#menu button'), plegado = hay && menuPlegado();
+  b.hidden = !hay;
+  document.body.classList.toggle('menu-plegado', plegado);
+  b.setAttribute('aria-expanded', String(!plegado));
+  b.setAttribute('aria-label', plegado ? 'Desplegar el menú lateral' : 'Plegar el menú lateral');
+  b.title = plegado ? 'Desplegar el menú' : 'Plegar el menú (solo iconos)';
+}
+function alternarMenu() {
+  try { localStorage.setItem(CLAVE_MENU_PLEGADO, menuPlegado() ? '0' : '1'); } catch (e) { /* sin almacenamiento: solo esta vez */
+    document.body.classList.toggle('menu-plegado'); }
+  ponerBotonPlegar();
+  anunciar(menuPlegado() ? 'Menú plegado: solo iconos' : 'Menú desplegado');
+}
 function pintarMenu() {
   var nav = document.getElementById('menu');
   var clave = claveFoco();                     // (23-nov-2026, accesibilidad) el botón con el foco, para devolvérselo al repintar
   nav.textContent = '';
-  if (!S.rol) { cerrarHojaMas(false); return; }
+  if (!S.rol) { cerrarHojaMas(false); ponerBotonPlegar(); return; }
   var secciones = seccionesDelMenu();
   var subir = !puedeSubir() ? null : h('button', { type: 'button', class: 'nav-subir', title: 'Facturas, albaranes, tickets o tablas de precios', 'data-foco': 'nav-subir',
     onclick: function () { cerrarHojaMas(false); var e = document.getElementById('subidaGlobal'); if (e) e.click(); } }, [iconoPanel('subir'), h('span', {}, ['Subir', h('span', { class: 'solo-escritorio' }, ' documentos')])]);
@@ -752,24 +816,164 @@ function pintarMenu() {
   // móvil el mismo orden que se ve en la barra de abajo (Inicio, Por revisar, Subir, Más). En el ordenador, «Subir» se
   // sigue viendo arriba del todo (CSS: order:-1).
   var puestos = false;
-  function ponerSubirYMas() { if (puestos) return; puestos = true; if (subir) nav.appendChild(subir); nav.appendChild(mas); }
-  secciones.forEach(function (v) {
-    nav.appendChild(h('button', { class: 'nav-' + v[0] + (S.vista === v[0] ? ' activo' : ''), 'aria-current': S.vista === v[0] ? 'page' : null, 'data-foco': 'nav-' + v[0], onclick: function () { irA(v[0]); } },
-      [iconoPanel(v[0]), v[1], v[0] === 'revision' && S.pendientes ? h('span', { class: 'num' }, S.pendientes) : null]));
+  function ponerSubirYMas() { if (puestos) return; puestos = true; if (subir) nav.appendChild(subir); if (opcionesMas().length || otra) nav.appendChild(mas); }
+  // (3-dic-2026, prototipo de diseño) Menú en tres grupos, como las barras laterales de ChatGPT o Claude: lo de cada día
+  // arriba (Inicio, Por revisar, Facturas, Albaranes, Camiones), las herramientas debajo y, para el administrador,
+  // Administración. Los rótulos de grupo no son botones (el orden del tabulador y la barra del móvil no cambian). El texto
+  // de cada botón va en .nav-texto: con el menú plegado solo se ve el icono, pero el lector sigue diciendo su nombre.
+  var GRUPO = { inicio: 0, revision: 0, facturas: 0, albaranes: 0, camiones: 0, usuarios: 2, historial: 2 };
+  var ordenados = secciones.slice().sort(function (a, b) {
+    var ga = GRUPO[a[0]] === undefined ? 1 : GRUPO[a[0]], gb = GRUPO[b[0]] === undefined ? 1 : GRUPO[b[0]];
+    return ga - gb || (ga === 0 ? ['inicio', 'revision', 'facturas', 'albaranes', 'camiones'].indexOf(a[0]) - ['inicio', 'revision', 'facturas', 'albaranes', 'camiones'].indexOf(b[0]) : 0);
+  });
+  var grupoAnterior = 0;
+  ordenados.forEach(function (v) {
+    var g = GRUPO[v[0]] === undefined ? 1 : GRUPO[v[0]];
+    if (g !== grupoAnterior) { nav.appendChild(h('p', { class: 'nav-grupo', 'aria-hidden': 'true' }, g === 2 ? 'Administración' : 'Herramientas')); grupoAnterior = g; }
+    var num = v[0] === 'revision' && S.pendientes ? h('span', { class: 'num' }, S.pendientes) : null;
+    nav.appendChild(h('button', { class: 'nav-' + v[0] + (S.vista === v[0] ? ' activo' : ''), 'aria-current': S.vista === v[0] ? 'page' : null, 'data-foco': 'nav-' + v[0], title: v[1],
+      onclick: function () { irA(v[0]); } }, [iconoPanel(v[0]), h('span', { class: 'nav-texto' }, v[1]), num]));
     if (v[0] === 'revision') ponerSubirYMas();
   });
   ponerSubirYMas();                            // (por si esta persona no ve «Por revisar»)
+  ponerBotonPlegar();
   if (abierta) fondoInerte(true, true);        // los botones nuevos también quedan inertes mientras la hoja está abierta
   else if (clave && focoPerdido() && !hayVentanaAbierta()) devolverFoco(clave);
 }
-function irA(vista) {
-  if (!S.rol || S.denegado || vista === S.vista) return;
+// ---------------------------------------------------------------------
+// «Atrás» y «Adelante» del navegador (2-dic-2026, incidencia de la persona: en el móvil no podía volver atrás)
+// ---------------------------------------------------------------------
+// Antes, el panel cambiaba de sección y abría fichas sin decírselo al navegador: el gesto o el botón «Atrás» del teléfono
+// SACABA del panel. Ahora cada sección y cada ficha abierta apuntan una entrada en el historial del navegador (pushState):
+// «Atrás» cierra la ficha o vuelve a la sección anterior con su empresa, filtros, página, posición y foco; «Adelante» lo
+// rehace. En Inicio, «Atrás» sale del panel como siempre (Inicio es la primera entrada).
+// SEGURIDAD: en el historial del navegador solo va un número ({ mcd: 1, s: esta carga, n: número, capa: 0 o 1 }) y la
+// dirección no cambia. La sección, los filtros, la búsqueda y la ficha se quedan en la memoria de esta pestaña
+// (NAV.estados): nunca van a la dirección, al historial ni al almacenamiento del navegador, y se pierden al recargar o salir.
+var NAV = { s: Math.random().toString(36).slice(2, 10), estados: {}, pila: [], pos: -1, ultimo: 0, saltar: 0, trasSalto: [], activo: false, reabriendo: false };
+var CLAVES_NAV = ['vista', 'empresa', 'todasEmpresas', 'buscar', 'filtro', 'periodo', 'periodoComb', 'periodoTck', 'estadoTck', 'catTck', 'gasTck', 'tablaComb', 'sentido', 'pagina',
+  'carpeta', 'mes', 'todoPor', 'todoDias', 'cliente', 'motivo', 'empresaRev', 'periodoHis', 'tipoHis', 'usuarioHis', 'empresaHis', 'buscarCam', 'conIva'];
+var abridorFicha = null;                       // cómo volver a abrir la ficha que se está abriendo (para «Adelante»)
+function entradaNav(n, capa) { return { mcd: 1, s: NAV.s, n: n, capa: capa ? 1 : 0 }; }
+function empezarNav() {                        // al entrar al panel: la entrada de ahora es Inicio, la primera
+  NAV.estados = {}; NAV.ultimo = 0; NAV.pila = [0]; NAV.pos = 0; NAV.saltar = 0; NAV.trasSalto = []; NAV.reabriendo = false; NAV.activo = true;
+  try { history.replaceState(entradaNav(0, false), ''); } catch (e) { NAV.activo = false; }
+}
+function olvidarNav() { NAV.activo = false; NAV.estados = {}; NAV.pila = []; NAV.pos = -1; NAV.trasSalto = []; abridorFicha = null; }
+function entradaActualNav() { return NAV.pos >= 0 ? NAV.estados[NAV.pila[NAV.pos]] || {} : {}; }
+// Lo que hace falta para volver a una sección tal como estaba (solo en memoria)
+function guardarFotoNav() {
+  if (!NAV.activo || NAV.pos < 0 || entradaActualNav().capa) return;
+  var f = {}; CLAVES_NAV.forEach(function (k) { f[k] = S[k]; });
+  f.scroll = window.scrollY || 0; f.foco = claveFoco();
+  if (f.foco === 'volver-seccion') f.foco = null;      // al rehacer con «Adelante», el foco va al título, no a «Volver»
+  NAV.estados[NAV.pila[NAV.pos]] = { foto: f };
+}
+function apuntarNav(capa, datos) {             // una entrada nueva (sección o ficha) detrás de la actual
+  if (!NAV.activo) return;
+  if (NAV.saltar) { NAV.trasSalto.push(function () { apuntarNav(capa, datos); }); return; }   // se está deshaciendo una ficha: después
+  var n = ++NAV.ultimo;
+  NAV.pila = NAV.pila.slice(0, NAV.pos + 1).concat([n]); NAV.pos = NAV.pila.length - 1;
+  NAV.estados[n] = datos || {};
+  try { history.pushState(entradaNav(n, capa), ''); } catch (e) { /* sin historial: el panel sigue igual */ }
+}
+function saltarNav(pasos) { if (!pasos) return; NAV.saltar++; history.go(pasos); }
+// La ficha se ha cerrado con su botón (o Escape, o tocando fuera): se quita su entrada para que «Atrás» no la "cierre" otra vez
+function quitarCapaNav() {
+  if (!NAV.activo || NAV.cerrandoPorNav || NAV.pos < 1 || !entradaActualNav().capa) return;
+  NAV.pos--; saltarNav(-1);
+}
+function aplicarFotoNav(f) {
+  if (!f || (f.vista !== 'inicio' && ['usuarios', 'historial'].indexOf(f.vista) < 0 && !seccionVisible(f.vista))) f = { vista: 'inicio' };
+  clearTimeout(temporizadorBusqueda); cerrarVistaRapida(); esconderMiniGrande();
+  CLAVES_NAV.forEach(function (k) { if (Object.prototype.hasOwnProperty.call(f, k)) S[k] = f[k]; });
+  S.marcados = {}; S.firmaDatos = null;
+  S.focoPendiente = f.foco || null; S.enfocarTitulo = !f.foco; S.scrollPendiente = f.scroll || 0;
+  pintarMenu(); cargar(true);
+}
+// «← Volver» de las secciones: lo mismo que «Atrás» si la anterior es del panel; si no (se entró directamente), a Inicio
+function volverNav() {
+  if (NAV.activo && NAV.pos > 0) { history.back(); return; }
+  irA('inicio');
+}
+function nombreVolverNav() {
+  var anterior = NAV.activo && NAV.pos > 0 ? NAV.estados[NAV.pila[NAV.pos - 1]] : null;
+  var v = anterior && anterior.foto ? anterior.foto.vista : 'inicio';
+  return NOMBRES_VISTA[v] || 'Inicio';
+}
+window.addEventListener('popstate', function (e) {
+  var st = e.state;
+  if (!NAV.activo || !S.rol || S.denegado || !st || !st.mcd || st.s !== NAV.s) return;   // sin sesión o de otra carga: no se enseña nada
+  var pos = NAV.pila.indexOf(st.n);
+  if (NAV.saltar) {                            // un salto pedido por el propio panel: solo se apunta dónde se está
+    NAV.saltar--; if (pos >= 0) NAV.pos = pos;
+    if (!NAV.saltar) { var pendientes = NAV.trasSalto; NAV.trasSalto = []; pendientes.forEach(function (f) { f(); }); }
+    return;
+  }
+  if (pos < 0) return;
+  var desde = NAV.pos, quedarse = function () { saltarNav(desde - pos); };
+  // Algo abierto encima (una pregunta, la vista rápida, el buscador, la hoja «Más»): «Atrás» lo cierra y no se cambia de pantalla
+  if (preguntaAbierta) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); quedarse(); return; }
+  if (capaRapida) { cerrarVistaRapida(); quedarse(); return; }
+  if (capaBuscador) { cerrarBuscador(); quedarse(); return; }
+  if (document.getElementById('hojaMas')) { cerrarHojaMas(true); quedarse(); return; }
+  var modal = document.getElementById('modal');
+  var destino = NAV.estados[st.n] || {};
+  if (modal.classList.contains('abierto')) {
+    if (guardandoFicha) { quedarse(); return; }                                   // guardando: se espera
+    if (comparacion) { quedarse(); volverDeLaComparacion(); return; }            // comparando: como Escape, vuelve a la ficha
+    if (fichaSucia && fichaSucia()) {           // cambios sin guardar: la ficha se queda y se pregunta (cerrarModal pregunta)
+      quedarse(); cerrarModal(); return;
+    }
+    NAV.cerrandoPorNav = true;
+    try { cerrarModal(); } finally { NAV.cerrandoPorNav = false; }
+    NAV.pos = pos;
+    if (destino.foto && destino.foto.vista !== S.vista) aplicarFotoNav(destino.foto);   // (si se ha saltado más de una entrada)
+    return;
+  }
+  if (destino.capa) {                          // «Adelante» hacia una ficha: se vuelve a abrir si se sabe cómo
+    if (typeof destino.reabrir !== 'function') { quedarse(); return; }
+    NAV.pos = pos; NAV.reabriendo = true;
+    try { destino.reabrir(); } finally { NAV.reabriendo = false; }
+    if (!modal.classList.contains('abierto')) { NAV.pos = desde; quedarse(); }
+    return;
+  }
+  if (formularioTocado) {                      // un formulario a medias (Usuarios, caducidades...): se pregunta antes
+    quedarse();
+    confirmar('Hay cambios sin guardar en este formulario. ¿Salir sin guardarlos?', { si: 'Salir sin guardar', peligro: true }).then(function (ok) {
+      if (!ok) return;
+      formularioTocado = false;
+      if (NAV.pos === desde) { guardarFotoNav(); NAV.pos = pos; NAV.saltar++; NAV.trasSalto.push(function () { aplicarFotoNav(destino.foto); }); history.go(pos - desde); }
+    });
+    return;
+  }
+  guardarFotoNav();
+  NAV.pos = pos;
+  aplicarFotoNav(destino.foto);
+});
+// SEGURIDAD (2-dic-2026): si el navegador devuelve esta página de su memoria (Atrás tras salir) y la sesión ya no está
+// guardada, se recarga sin enseñar nada
+window.addEventListener('pageshow', function (e) {
+  if (!e.persisted) return;
+  var guardada = null; try { guardada = localStorage.getItem(claveSesionGuardada()); } catch (err) { guardada = null; }
+  if (!guardada) { olvidarNav(); document.getElementById('vista').textContent = ''; recargarSinSesion(); }
+});
+
+// extra (2-dic-2026, auditoría): filtros con los que se llega (p. ej. { empresaRev: 'Vertex' } desde «N por revisar» de Inicio).
+// Se ponen ANTES de cargar, para que la primera vez que se pinta ya salga solo esa empresa.
+function irA(vista, extra) {
+  if (!S.rol || S.denegado) return;
+  if (vista === S.vista) { if (extra) { Object.assign(S, extra); S.marcados = {}; pintar(); } return; }
   if (['usuarios', 'historial'].indexOf(vista) < 0 && !seccionVisible(vista)) return;      // sección escondida para este usuario
+  guardarFotoNav();                            // (2-dic-2026) para volver a esta sección tal como está con «Atrás»
   clearTimeout(temporizadorBusqueda);
   // (23-nov-2026, accesibilidad) al llegar a la sección nueva, el foco va a su título (el lector dice dónde se está)
   S.focoPendiente = null; S.enfocarTitulo = true; S.firmaDatos = null;
-  S.vista = vista; S.buscar = ''; S.cliente = ''; S.filtro = ['facturas', 'albaranes'].indexOf(vista) >= 0 ? 'Activos' : ''; S.pagina = 1; S.motivo = ''; S.empresaRev = ''; S.marcados = {}; pintarMenu(); cargar(true);
+  S.vista = vista; S.buscar = ''; S.cliente = ''; S.filtro = ['facturas', 'albaranes'].indexOf(vista) >= 0 ? 'Activos' : ''; S.pagina = 1; S.motivo = ''; S.empresaRev = ''; S.marcados = {};
+  if (extra) Object.assign(S, extra);
+  pintarMenu(); cargar(true);
   window.scrollTo(0, 0);
+  apuntarNav(false);
 }
 function pintarCabecera(ini) {
   var u = ini.usuario || {}, s = ini.servicio || {};
@@ -802,7 +1006,10 @@ function pantallaAcceso(modo, aviso) {
   var mensaje = h('div', { class: 'mensaje' + (aviso ? ' ' + aviso.tipo : ''), role: 'alert', 'aria-live': 'assertive' }, aviso ? aviso.texto : '');
   var titulos = { entrar: 'Entrar', olvido: 'Recuperar contraseña', nueva: 'Guardar contraseña' };
   tituloPagina(titulos[modo]);                 // (23-nov-2026, accesibilidad) «Entrar · MCD» en la pestaña del navegador
-  var ayuda = { entrar: 'Facturas, albaranes y tickets del grupo, en un solo sitio. Entra con tu correo; si aún no tienes acceso, pídeselo al administrador.',
+  // (2-dic-2026, auditoría y maqueta de Acceso) Cada pantalla tiene su propio título principal (h1): «Entrar», «Recuperar
+  // contraseña» o «Guardar contraseña». Antes el único título era «Gestión documental» (un h2) y el lector de pantalla no
+  // decía en qué pantalla se estaba.
+  var ayuda = { entrar: 'Accede con el correo de tu empresa.',
     olvido: 'Te enviaremos un correo con un enlace para poner una contraseña nueva.',
     nueva: 'Elige la contraseña con la que entrarás al panel (mínimo 8 caracteres).' };
   var boton = h('button', { class: 'boton principal', type: 'submit' }, titulos[modo]);
@@ -846,7 +1053,9 @@ function pantallaAcceso(modo, aviso) {
   var enlaces = h('div', { class: 'enlaces' });
   if (modo === 'olvido') enlaces.appendChild(h('button', { type: 'button', onclick: function () { pantallaAcceso('entrar'); } }, 'Volver a entrar'));
   if (modo === 'entrar') enlaces.appendChild(h('button', { type: 'button', onclick: function () { pantallaAcceso('olvido'); } }, 'He olvidado la contraseña'));
-  vista.appendChild(h('div', { class: 'tarjeta acceso' }, [h('img', { class: 'logo-acceso', src: 'logo.svg', alt: 'MCD' }), h('h2', {}, 'Gestión documental'), h('p', { class: 'sub' }, ayuda[modo]), form, mensaje, enlaces]));
+  vista.appendChild(h('div', { class: 'acceso-marca' }, [h('img', { class: 'logo-acceso', src: 'logo.svg', alt: 'MCD' }), h('span', {}, 'Gestión documental')]));
+  vista.appendChild(h('div', { class: 'tarjeta acceso' }, [h('p', { class: 'antetitulo' }, 'Acceso al panel'), h('h1', {}, titulos[modo]), h('p', { class: 'sub' }, ayuda[modo]), form, mensaje, enlaces,
+    modo === 'entrar' ? h('p', { class: 'sub pie-acceso' }, '¿Necesitas acceso? Pídeselo al administrador.') : null]));
   (modo === 'nueva' ? clave : email).focus();
 }
 // SEGURIDAD (19-nov-2026): al salir se recarga la página entera. Así no queda en la pestaña nada de la persona
@@ -871,7 +1080,7 @@ function avisoEntradaPendiente() {
 // abierta (solo salía un aviso) y la persona podía irse creyendo que había salido.
 function cerrarSesion(aviso) {
   function fuera(avisoFinal) {
-    ++secuenciaCarga; S.rol = null; S.datos = null; S.denegado = false;
+    ++secuenciaCarga; S.rol = null; S.datos = null; S.denegado = false; olvidarNav();
     try { localStorage.removeItem(CLAVE_ULTIMO_USO); } catch (e) { /* sin almacenamiento */ }
     if (avisoFinal) dejarAvisoEntrada(avisoFinal);
     recargarSinSesion();
@@ -977,6 +1186,7 @@ function cargar(mostrarCargando, conservarBarra, forzar) {
     if (S.alPintar) { var trasPintar = S.alPintar; S.alPintar = null; trasPintar(); }      // flechas de la ficha: fin de página
     var tablaActual = desplazamiento && vista.querySelector('.tabla');
     if (tablaActual) { tablaActual.scrollLeft = desplazamiento[0]; tablaActual.scrollTop = desplazamiento[1]; }
+    if (mostrarCargando && S.scrollPendiente != null) { window.scrollTo(0, S.scrollPendiente); S.scrollPendiente = null; }   // «Atrás»/«Adelante»: donde estaba
     // (23-nov-2026, accesibilidad) Tras un filtro, una página o «Actualizar ahora», se dice qué ha salido («Facturas: 50 facturas»)
     if (mostrarCargando) {
       var cuenta = document.getElementById('contador') || vista.querySelector('.contador');
@@ -1022,7 +1232,7 @@ function mostrarError(e) {
     S.denegado = true; tituloPagina('Sin acceso'); document.getElementById('menu').textContent = ''; document.getElementById('estadoServicio').hidden = true; document.getElementById('pie').hidden = true;
     sb.auth.getUser().then(function (r) {
       var correo = r.data && r.data.user ? r.data.user.email : '';
-      vista.appendChild(h('div', { class: 'tarjeta aviso-total' }, [h('h3', {}, 'No tienes acceso a este panel'),
+      vista.appendChild(h('div', { class: 'tarjeta aviso-total' }, [h('h1', {}, 'No tienes acceso a este panel'),
         h('p', {}, ['Has entrado como ', h('b', {}, correo), '. Pide al administrador que dé de alta ese correo en Usuarios.']),
         h('button', { class: 'boton', onclick: salir }, 'Salir')]));
     });
@@ -1032,7 +1242,7 @@ function mostrarError(e) {
     if (recargarPorSesionCaducada()) return;
     pantallaAcceso('entrar', { tipo: 'error', texto: 'Tu sesión ha caducado. Vuelve a entrar.' });
   } else {
-    vista.appendChild(h('div', { class: 'tarjeta aviso-total' }, [h('h3', {}, 'No se han podido cargar los datos'), h('p', {}, msg),
+    vista.appendChild(h('div', { class: 'tarjeta aviso-total' }, [h('h1', {}, 'No se han podido cargar los datos'), h('p', {}, msg),
       h('button', { class: 'boton', 'data-foco': 'reintentar', onclick: function () { cargar(true); } }, 'Reintentar')]));
   }
 }
@@ -1053,7 +1263,11 @@ function pintar() {
     camiones: 'Lo que se ha comprado para cada camión (recambios y taller), con su justificante. Busca por matrícula y pulsa un camión para ver su ficha.',
     usuarios: 'Quién puede entrar al panel. El acceso es solo por invitación.',
     historial: 'Quién ha cambiado qué y cuándo: lo que hacen las personas en el panel y lo que hace el programa solo. Nadie puede borrarlo ni modificarlo; se guarda 2 años (protección de datos).' };
-  if (S.vista !== 'inicio') vista.appendChild(h('div', { class: 'cab-vista' }, [h('div', {}, [h('h1', {}, titulos[S.vista]), h('p', { class: 'sub' }, ayudas[S.vista])])]));
+  // (2-dic-2026, incidencia del móvil) «← Volver»: visible en todas las secciones menos Inicio; hace lo mismo que «Atrás»
+  var adonde = nombreVolverNav();
+  var volver = S.vista !== 'inicio' ? h('button', { type: 'button', class: 'boton volver-seccion', 'data-foco': 'volver-seccion', 'aria-label': 'Volver a ' + adonde, onclick: volverNav },
+    [h('span', { 'aria-hidden': 'true' }, '← '), 'Volver']) : null;
+  if (S.vista !== 'inicio') vista.appendChild(h('div', { class: 'cab-vista' }, [h('div', {}, [volver, h('h1', {}, titulos[S.vista]), h('p', { class: 'sub' }, ayudas[S.vista])])]));
   ({ inicio: vInicio, facturas: vFacturas, albaranes: vAlbaranes, revision: vRevision, todo: vTodo, combustible: vCombustible, tickets: vTickets, documentos: vDocumentos, usuarios: vUsuarios, negocio: vNegocio, camiones: vCamiones, historial: vHistorial })[S.vista](vista, S.datos);
   // (23-nov-2026, accesibilidad) Después de pintar: el título de la pestaña y el foco donde estaba. Nunca se mueve el foco si
   // hay una ficha (o la hoja «Más») abierta ni si alguien lo tiene en otro sitio (por ejemplo, escribiendo en otro campo).
@@ -1076,7 +1290,9 @@ function vInicio(v, d) {
   var s = d.servicio || {};
   function sumar(campo) { return d.empresas.reduce(function (n, e) { return n + Number(e[campo] || 0); }, 0); }
   function cuantos(n, uno, varios) { return n + ' ' + (n === 1 ? uno : varios); }
-  // 1) Lo único importante al entrar: lo que hay por revisar
+  // (3-dic-2026, prototipo de diseño: jerarquía, espacio y grupos como en Apple; una sola acción dominante)
+  // 1) Lo único importante al entrar: lo que hay por revisar. La cifra sale UNA vez (antes: título, señal amarilla gigante,
+  //    menú y cada empresa). El desglose va en una línea y la acción dominante es «Revisar pendientes».
   var pendientes = contarPendientes(d), conAvisos = sumar('documentosConAvisos'), manual = Number(d.enRevisionManual || 0), tickets = Number(d.ticketsRevisar || 0);
   var partes = [];
   if (conAvisos) partes.push(cuantos(conAvisos, 'factura o albarán con algún aviso', 'facturas o albaranes con algún aviso'));
@@ -1084,43 +1300,50 @@ function vInicio(v, d) {
   if (tickets) partes.push(cuantos(tickets, 'ticket', 'tickets'));
   var lead = partes.length > 1 ? partes.slice(0, -1).join(', ') + ' y ' + partes[partes.length - 1] + '.' : partes.length ? partes[0] + '.' : '';
   var hoy = new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
-  v.appendChild(h('section', { class: 'foco', 'aria-labelledby': 'tituloInicio' }, [
-    h('div', {}, [
-      h('p', { class: 'dia' }, hoy),
-      h('h1', { id: 'tituloInicio' }, pendientes ? 'Hay ' + cuantos(pendientes, 'documento', 'documentos') + ' por revisar' : 'Todo revisado'),
-      h('p', { class: 'lead' }, pendientes ? lead : 'No hay nada pendiente. Lo que llegue por correo o subáis aquí se lee solo.'),
-      pendientes ? h('div', { class: 'acciones' }, [h('button', { type: 'button', class: 'boton principal', 'data-foco': 'empezar', onclick: function () { irA('revision'); } }, 'Empezar a revisar')]) : null]),
-    h('div', { class: 'senal' + (pendientes ? '' : ' al-dia'), 'aria-hidden': 'true' }, [h('b', {}, String(pendientes)), h('span', {}, pendientes ? 'Por revisar' : 'Al día')])]));
+  var verRevision = seccionVisible('revision');
+  var subirAqui = puedeSubir() ? h('button', { type: 'button', class: 'boton secundario-claro', 'data-foco': 'inicio-subir', onclick: function () {
+    var e = document.getElementById('subidaGlobal'); if (e) e.click(); } }, [iconoPanel('subir'), ' Subir documentos']) : null;
+  v.appendChild(h('section', { class: 'foco foco-limpio' + (pendientes ? '' : ' al-dia'), 'aria-labelledby': 'tituloInicio' }, [
+    h('p', { class: 'dia' }, hoy),
+    h('h1', { id: 'tituloInicio' }, pendientes ? cuantos(pendientes, 'documento por revisar', 'documentos por revisar') : 'Todo revisado'),
+    h('p', { class: 'lead' }, pendientes ? lead : 'No hay nada pendiente. Lo que llegue por correo o subáis aquí se lee solo.'),
+    h('div', { class: 'acciones' }, [
+      pendientes && verRevision ? h('button', { type: 'button', class: 'boton principal accion-dominante', 'data-foco': 'empezar', onclick: function () { irA('revision'); } }, 'Revisar pendientes') : null,
+      // con algo por revisar, «Subir» ya está en el menú y en la tarjeta de abajo: aquí solo si no hay nada que revisar
+      pendientes && verRevision ? null : subirAqui])]));
 
-  // 2) Subir documentos
-  if (puedeSubir()) v.appendChild(tarjetaSubir());
-
-  // 3) Las cifras en una línea (Facturas y Albaranes se pueden pulsar)
-  function cifra(clave, nombre, valor, ayuda) {
-    var hijos = [h('span', { class: 'metrica-texto' }, [h('span', { class: 'metrica-nombre' }, nombre), h('strong', {}, String(valor)), h('span', { class: 'metrica-ayuda' }, ayuda)])];
-    return clave ? h('button', { type: 'button', class: 'metrica', 'data-foco': 'metrica-' + clave, onclick: function () { S.todasEmpresas = true; irA(clave); } }, hijos)
-      : h('div', { class: 'metrica', style: 'cursor:default' }, hijos);
+  // 2) Accesos: Facturas, Albaranes y Camiones, cada uno con su cifra (se pulsan)
+  function acceso(clave, nombre, valor, ayuda) {
+    if (!seccionVisible(clave)) return null;
+    return h('button', { type: 'button', class: 'acceso-inicio' + (clave !== 'camiones' ? ' metrica' : ''), 'data-foco': 'metrica-' + clave, onclick: function () { S.todasEmpresas = true; irA(clave); } }, [
+      h('span', { class: 'acceso-icono' }, iconoPanel(clave)),
+      h('span', { class: 'metrica-texto' }, [h('span', { class: 'metrica-nombre' }, nombre), valor === null ? null : h('strong', {}, String(valor)), h('span', { class: 'metrica-ayuda' }, ayuda)]),
+      h('span', { class: 'acceso-flecha', 'aria-hidden': 'true' }, '›')]);
   }
-  v.appendChild(h('div', { class: 'metricas', role: 'group', 'aria-label': 'Resumen' }, [
-    cifra('facturas', 'Facturas', sumar('facturas'), sumar('recibidas') + ' recibidas · ' + sumar('emitidas') + ' emitidas'),
-    cifra('albaranes', 'Albaranes', sumar('albaranes'), sumar('pendientes') + ' esperando factura' + (sumar('tardanFactura') ? ' · ' + sumar('tardanFactura') + ' con retraso' : '')),
-    cifra(null, 'Coste de la IA', costeEuros(d.costeMes), 'este mes')]));
+  var accesos = [
+    acceso('facturas', 'Facturas', sumar('facturas'), sumar('recibidas') + ' recibidas · ' + sumar('emitidas') + ' emitidas'),
+    acceso('albaranes', 'Albaranes', sumar('albaranes'), sumar('pendientes') + ' esperando factura' + (sumar('tardanFactura') ? ' · ' + sumar('tardanFactura') + ' con retraso' : '')),
+    acceso('camiones', 'Camiones', null, 'Recambios por matrícula')].filter(Boolean);
+  if (accesos.length) v.appendChild(h('section', { class: 'grupo-inicio', 'aria-labelledby': 'tituloAccesos' }, [h('h2', { id: 'tituloAccesos', class: 'rotulo-grupo' }, 'Accesos'),
+    h('div', { class: 'metricas accesos', role: 'group', 'aria-label': 'Resumen' }, accesos)]));
+
+  // 3) Subir documentos (quien puede)
+  if (puedeSubir()) v.appendChild(tarjetaSubir());
 
   var columnas = h('div', { class: 'inicio-columnas' });
   var izquierda = h('div', { class: 'columna' }), derecha = h('div', { class: 'columna' });
   columnas.appendChild(izquierda); columnas.appendChild(derecha); v.appendChild(columnas);
 
-  // 4a) Empresas: lo esencial a la vista
-  izquierda.appendChild(h('section', { class: 'bloque' }, [h('h2', {}, 'Empresas'), h('div', { class: 'lista-empresas' }, d.empresas.map(function (e) {
+  // 4a) Empresas: una lista agrupada; «por revisar» de cada una es un enlace discreto, no otro contador amarillo
+  izquierda.appendChild(h('section', { class: 'bloque grupo-lista' }, [h('h2', { class: 'rotulo-grupo' }, 'Empresas'), h('div', { class: 'lista-empresas' }, d.empresas.map(function (e) {
     return h('div', { class: 'empresa-fila' }, [
       h('div', { class: 'empresa-nombre' }, [h('b', {}, e.nombre), e.cif ? h('span', { class: 'sub' }, 'CIF ' + e.cif) : null]),
       h('div', { class: 'empresa-datos' }, [
         // (23-nov-2026, accesibilidad) cada botón dice de qué empresa es («20 facturas de JR»): antes había varios «20 facturas» iguales
         h('button', { type: 'button', class: 'dato', 'aria-label': (e.facturas || 0) + ' facturas de ' + e.nombre, 'data-foco': 'emp-fac-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('facturas'); } }, [h('b', {}, String(e.facturas || 0)), ' facturas']),
         h('button', { type: 'button', class: 'dato', 'aria-label': (e.albaranes || 0) + ' albaranes de ' + e.nombre, 'data-foco': 'emp-alb-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('albaranes'); } }, [h('b', {}, String(e.albaranes || 0)), ' albaranes']),
-        Number(e.documentosConAvisos) ? h('button', { type: 'button', class: 'dato aviso', 'aria-label': e.documentosConAvisos + ' por revisar de ' + e.nombre, 'data-foco': 'emp-rev-' + e.nombre, onclick: function () { irA('revision'); S.empresaRev = e.nombre; } }, [h('b', {}, String(e.documentosConAvisos)), ' por revisar']) : null])]);
+        Number(e.documentosConAvisos) && verRevision ? h('button', { type: 'button', class: 'dato aviso', 'aria-label': e.documentosConAvisos + ' por revisar de ' + e.nombre, 'data-foco': 'emp-rev-' + e.nombre, onclick: function () { irA('revision', { empresaRev: e.nombre }); } }, [h('b', {}, String(e.documentosConAvisos)), ' por revisar']) : null])]);
   }))]));
-  izquierda.appendChild(tarjetaExcelGestoria());
 
   // 4b) Lo último que ha llegado
   // Primero el nombre del archivo; en cuanto se sabe qué es, lo que se reconoce ("Almacenes Ejemplo · albarán 12345 · 16/11"). El ID, en pequeño.
@@ -1137,10 +1360,26 @@ function vInicio(v, d) {
       if (v && hueco) { hueco.textContent = nombreDocumento(v.hoja, v.fila); hueco.classList.add('con-nombre'); }
     });
   });
-  derecha.appendChild(h('section', { class: 'bloque' }, [h('h2', {}, 'Lo último que ha llegado'), d.ultimos.length ? listaUltimos : h('p', { class: 'vacio' }, 'Aún no ha llegado ningún documento.')]));
+  derecha.appendChild(h('section', { class: 'bloque grupo-lista' }, [h('h2', { class: 'rotulo-grupo' }, 'Lo último que ha llegado'), d.ultimos.length ? listaUltimos : h('p', { class: 'vacio' }, 'Aún no ha llegado ningún documento.')]));
   ponerMiniaturas(listaUltimos);
 
-  // 5) Estado del servicio en una línea
+  // 5) Herramientas secundarias, agrupadas y según el rol: el Excel para la gestoría y las secciones de consulta; para el
+  //    administrador, además, Administración (usuarios, historial y coste de la IA)
+  var secundarias = [['todo', 'Todo por días'], ['combustible', 'Combustible'], ['tickets', 'Tickets'], ['documentos', 'Archivos'], ['negocio', 'Vencimientos']].filter(function (x) { return seccionVisible(x[0]); });
+  function enlaceHerramienta(x) {
+    return h('button', { type: 'button', class: 'herramienta', 'data-foco': 'herr-' + x[0], onclick: function () { irA(x[0]); } },
+      [iconoPanel(x[0]), h('span', { class: 'hoja-texto' }, [h('b', {}, x[1]), AYUDA_SECCION[x[0]] ? h('small', {}, AYUDA_SECCION[x[0]]) : null])]);
+  }
+  var herramientas = h('section', { class: 'grupo-inicio grupo-herramientas', 'aria-labelledby': 'tituloHerramientas' }, [h('h2', { id: 'tituloHerramientas', class: 'rotulo-grupo' }, 'Herramientas'),
+    h('div', { class: 'herramientas-rejilla' }, [tarjetaExcelGestoria(), secundarias.length ? h('div', { class: 'lista-herramientas' }, secundarias.map(enlaceHerramienta)) : null])]);
+  v.appendChild(herramientas);
+  if (S.rol === 'Administrador') {
+    v.appendChild(h('section', { class: 'grupo-inicio administracion', 'aria-labelledby': 'tituloAdmin' }, [h('h2', { id: 'tituloAdmin', class: 'rotulo-grupo' }, 'Administración'),
+      h('div', { class: 'lista-herramientas' }, [enlaceHerramienta(['usuarios', 'Usuarios']), enlaceHerramienta(['historial', 'Historial']),
+        h('div', { class: 'herramienta dato-fijo' }, [iconoPanel('negocio'), h('span', { class: 'hoja-texto' }, [h('b', {}, 'Coste de la IA'), h('small', {}, costeEuros(d.costeMes) + ' este mes')])])])]));
+  }
+
+  // 6) Estado del servicio en una línea
   var vivo = s.conocido && (Date.now() - new Date(s.latido).getTime()) < 3 * 60 * 1000;
   v.appendChild(h('p', { class: 'linea-servicio' }, s.conocido ? [
     h('span', { class: 'punto ' + (vivo ? 'ok' : 'error') }), vivo ? 'Servicio en marcha' : 'Servicio parado (¿está encendido el ordenador?)',
@@ -2221,14 +2460,19 @@ function fichaTicket(t) {
         t.empresa && t.factura_id_doc ? ' · Su factura: ' : null, t.empresa && t.factura_id_doc ? enlaceDocumento(t.factura_id_doc, 'facturas') : null]) : null,
       h('fieldset', { class: 'seccion-ficha' }, [h('legend', {}, 'Datos del ticket'), rejilla]), historialDocumento('', t.id_doc)])])]);
   function cambios() { var c = {}; Object.keys(entradas).forEach(function (k) { var antes = t[k] === null || t[k] === undefined ? '' : String(t[k]).slice(0, k === 'fecha' ? 10 : 300); if (entradas[k].value !== antes) c[k] = entradas[k].value; }); return c; }
+  // (4-dic-2026) Como en la ficha de facturas y albaranes: mientras guarda no hace nada otra vez, y justo después de pasar
+  // al siguiente un clic repetido (doble clic) no lo da por revisado sin haberlo mirado (recienAbierta). Antes podía.
+  var guardandoTicket = false;
   function guardar(revisado) {
+    if (guardandoTicket || (revisado && recienAbierta())) return;
     var c = cambios(); if (!Object.keys(c).length && !revisado) { mensaje.className = 'mensaje-ficha'; mensaje.textContent = 'No hay cambios.'; return; }
     var enviar = Object.assign({}, c), campoMal = null;
     try { Object.keys(enviar).forEach(function (k) { campoMal = k; if (CAMPOS_IMPORTE.indexOf(k) >= 0) enviar[k] = importeEscrito(enviar[k], k === 'base_imponible' ? 'Base (€)' : k === 'cuota_iva' ? 'IVA (€)' : k === 'total' ? 'Total (€)' : 'IVA (%)'); }); }
     // (23-nov-2026, accesibilidad) el importe mal escrito queda marcado, unido al mensaje y con el foco
     catch (e) { mensaje.className = 'mensaje-ficha fallo'; mensaje.textContent = e.message; campoConError(entradas[campoMal], 'mensajeFicha'); return; }
-    mensaje.className = 'mensaje-ficha'; mensaje.textContent = 'Guardando…';
+    mensaje.className = 'mensaje-ficha'; mensaje.textContent = 'Guardando…'; guardandoTicket = true;
     rpc('panel_guardar_ticket', { p_id: t.id_doc, p_cambios: enviar, p_revisado: !!revisado }).then(function () {
+      guardandoTicket = false;
       if (revisado) { fichaSucia = null; trasRevisar('Ticket ' + t.id_doc + ' revisado'); }
       else {
         // Lo guardado pasa a ser el punto de partida: así un segundo «Guardar» dice "No hay cambios" y, si se
@@ -2237,7 +2481,7 @@ function fichaTicket(t) {
         mensaje.className = 'mensaje-ficha exito'; mensaje.textContent = 'Cambios guardados.';
       }
       cargar(false);
-    }).catch(function (e) { mensaje.className = 'mensaje-ficha fallo'; mensaje.textContent = mensajeError(e); });
+    }).catch(function (e) { guardandoTicket = false; mensaje.className = 'mensaje-ficha fallo'; mensaje.textContent = mensajeError(e); });
   }
   var pie = h('div', { class: 'pie-revision' }, [h('span', { class: 'cambios-ficha' }, editable ? 'Corrige lo que haga falta y guarda.' : 'Consulta de solo lectura'), mensaje]);
   if (editable) pie.appendChild(h('div', { class: 'acciones-revision' }, [
@@ -2247,7 +2491,7 @@ function fichaTicket(t) {
         .catch(function (e) { mensaje.className = 'mensaje-ficha fallo'; mensaje.textContent = mensajeError(e); });
     } }, 'Descartar'),
     h('button', { type: 'button', class: 'boton principal', onclick: function () { guardar(false); } }, 'Guardar cambios'),
-    h('button', { type: 'button', class: 'boton revisar', onclick: function () { guardar(true); } }, 'Guardar y marcar revisado')]));
+    h('button', { type: 'button', class: 'boton revisar', onclick: function () { guardar(true); } }, siguientePorRevisar() ? 'Marcar revisado y siguiente' : 'Marcar revisado')]));
   cuerpo.appendChild(pie);
   abrirModal(tituloFicha('Ticket', 'tickets', t), cuerpo);
   document.getElementById('caja').classList.add('revision-amplia');
@@ -2292,6 +2536,7 @@ var MOTIVOS_REVISION = [
   [/mismo numero que|mismo nif y numero|posible repetido/, 'Repetido'],
   [/lectura ocr poco fiable/, 'Foto que no se lee'], [/paginas \(maximo/, 'Demasiadas páginas'], [/tabla de precios/, 'Tabla de precios'],
   [/no aparece el cif ni el nombre/, 'No es de ninguna empresa'], [/orden de carga/, 'Orden de carga'],
+  [/referencia de facturacion por comprobar/, 'Referencia del viaje'],
   [/no se pudo leer tras|error interno del programa/, 'El programa no pudo leerlo']
 ];
 function motivosDe(x) {
@@ -2310,7 +2555,7 @@ var NO_EN_LOTE = /datos bancarios|cuenta bancaria|pagar por transferencia|mismo 
 // aviso: el resto de lo que lleve tienen que ser notas de esta lista. Cualquier otra cosa (también un texto que no se
 // conozca) la deja en Por revisar. Si cambia el texto de una nota en leer_documentos.py, cambia aquí también.
 var AVISO_EMPRESA_NUEVA = /^proveedor nuevo|a quien no se le ha facturado antes/;
-var NOTAS_SIN_RIESGO = /^(vencimiento: |plazo de pago de \d+ dias|sin linea aparte de revision por gasoleo|subida de precio|nif de la otra parte leido en el ordenador|empresa identificada por el nombre(?!: la factura no muestra)|su cif aparece en el documento|detalles poco legibles que no cambian|entre empresas del grupo)/;
+var NOTAS_SIN_RIESGO = /^(vencimiento: |plazo de pago de \d+ dias|sin linea aparte de revision por gasoleo|subida de precio|nif de la otra parte leido en el ordenador|empresa identificada por el nombre(?!: la factura no muestra)|su cif aparece en el documento|detalles poco legibles que no cambian|entre empresas del grupo|proveedor confirmado por una persona)/;
 function avisosDe(motivo) {
   return texto(motivo).replace(/Líneas: [^()]*\(base, IVA y total sí cuadran\)/g, '').split(/;\s*/).map(function (p) { return p.trim(); }).filter(Boolean);
 }
@@ -2389,6 +2634,18 @@ function deshacerJuntar(papeles) {
     });
   } };
 }
+// (2-dic-2026, auditoría) De qué empresa son los marcados, dicho ANTES de aplicar nada: «Vertex» o «3 empresas (JR 2, ...)».
+// La revisión manual no es de ninguna empresa todavía.
+function alcanceLote(cosas) {
+  var n = {}, orden = [];
+  (cosas || []).forEach(function (x) {
+    var e = x.empresa && x.empresa !== '_revision' ? texto(x.empresa) : 'revisión manual (sin empresa)';
+    if (!n[e]) { n[e] = 0; orden.push(e); } n[e]++;
+  });
+  if (!orden.length) return 'ninguna empresa';
+  if (orden.length === 1) return orden[0];
+  return orden.length + ' empresas (' + orden.sort().map(function (e) { return e + ' ' + n[e]; }).join(', ') + ')';
+}
 // Tras una acción en lote: se dice cuántos se han hecho, se vuelve a pedir la lista y, si alguno ha fallado, se explica
 function finDelLote(r, hecho, deshacer) {
   S.marcados = {};
@@ -2399,12 +2656,14 @@ function finDelLote(r, hecho, deshacer) {
     r.mal.map(function (e) { return e[0].id + ': ' + e[1]; }).join(' · '));
 }
 
-// «Empresas nuevas»: todas las facturas paradas por ser de un proveedor o cliente nuevo, juntas por empresa. Se marcan las
-// que se conocen y sus facturas se dan por revisadas a la vez. Solo las que no llevan ningún otro aviso.
+// «Clientes nuevos»: las facturas EMITIDAS paradas por ser a un cliente al que no se había facturado, juntas por empresa. Se
+// marcan las que se conocen y sus facturas se dan por revisadas a la vez. Solo las que no llevan ningún otro aviso.
+// (2-dic-2026) Los PROVEEDORES nuevos ya no van aquí (aquí se juntaba por nombre): van a «Proveedores por confirmar», por NIF.
 function tarjetaEmpresasNuevas(v, lista) {
   var empresas = {}, orden = [];
   lista.forEach(function (x) {
     var e = empresaNueva(x); if (!e) return;
+    if (!/a quien no se le ha facturado antes/.test(sinTildes(x.motivo))) return;       // solo clientes nuevos
     var k = sinTildes(x.nombre).replace(/[^a-z0-9]/g, '') || 'sin-nombre-' + x.id;
     if (!empresas[k]) { empresas[k] = { nombre: texto(x.nombre) || 'Sin nombre', facturas: [] }; orden.push(k); }
     empresas[k].facturas.push({ x: x, otros: e.otros });
@@ -2443,15 +2702,120 @@ function tarjetaEmpresasNuevas(v, lista) {
         return finDelLote(r, r.bien.length === 1 ? 'factura dada por revisada' : 'facturas dadas por revisadas');
       });
     } }, 'Conozco las marcadas: dar por revisadas sus facturas');
-    abrirModal('Empresas nuevas', h('div', { class: 'empresas-nuevas-lista' }, [
-      h('p', {}, 'El programa para la primera factura de cada proveedor o cliente nuevo, para que nadie cuele una factura falsa. Marca SOLO las empresas que conoces: sus facturas se dan por revisadas y las siguientes de esa empresa ya no se pararán por este motivo.'),
+    abrirModal('Clientes nuevos', h('div', { class: 'empresas-nuevas-lista' }, [
+      h('p', {}, 'El programa para la primera factura emitida a cada cliente nuevo. Marca SOLO los clientes que conoces: sus facturas se dan por revisadas y las siguientes ya no se pararán por este motivo.'),
       h('p', { class: 'sub' }, 'Las facturas que llevan además otro aviso (cuenta bancaria, importes, NIF…) no se tocan: siguen en Por revisar.'),
       listaEmpresas, h('div', { class: 'barra' }, [hacer, estado])]));
   }
   v.appendChild(h('section', { class: 'tarjeta empresas-nuevas' }, [
-    h('h2', { class: 'subtitulo' }, orden.length === 1 ? '1 empresa nueva' : orden.length + ' empresas nuevas'),
-    h('p', { class: 'sub' }, (total === 1 ? 'Hay 1 factura parada' : 'Hay ' + total + ' facturas paradas') + ' por ser de un proveedor o un cliente con el que el programa no había trabajado. Si las conoces, puedes darlas por buenas todas a la vez.'),
-    h('button', { type: 'button', class: 'boton principal', id: 'verEmpresasNuevas', 'data-foco': 'empresas-nuevas', onclick: abrir }, 'Ver las empresas nuevas')]));
+    h('h2', { class: 'subtitulo' }, orden.length === 1 ? '1 cliente nuevo' : orden.length + ' clientes nuevos'),
+    h('p', { class: 'sub' }, (total === 1 ? 'Hay 1 factura emitida parada' : 'Hay ' + total + ' facturas emitidas paradas') + ' por ser a un cliente al que el programa no había facturado. Si los conoces, puedes darlas por buenas todas a la vez.'),
+    h('button', { type: 'button', class: 'boton principal', id: 'verEmpresasNuevas', 'data-foco': 'empresas-nuevas', onclick: abrir }, 'Ver los clientes nuevos')]));
+}
+// (2-dic-2026, petición de la persona) PROVEEDORES POR CONFIRMAR. Las facturas paradas por «Proveedor nuevo» se agrupan por
+// NIF válido (nunca por nombre: dos empresas pueden llamarse casi igual y una sola se escribe de varias formas). Se confirma
+// el proveedor UNA vez (panel_confirmar_proveedor) y el programa del ordenador vuelve a mirar CADA factura por separado
+// (confirmar_proveedor.py): quita solo ese aviso y conserva los demás; solo pasa a procesada la que no lleve nada más que notas.
+// Aquí se enseña lo PREVISTO con las mismas listas (NOTAS_SIN_RIESGO); lo que manda es lo que decida el programa.
+// La cuenta bancaria nunca se ve: el servidor solo dice si cada factura trae cuenta y si es la de confianza.
+var AVISO_PROVEEDOR_NUEVO = 'Proveedor nuevo para esta empresa: revisar antes de tramitar';
+function previstoFactura(f, g) {
+  var bloqueos = [], notas = [];
+  avisosDe(f.motivo).forEach(function (p) {
+    if (p === AVISO_PROVEEDOR_NUEVO) return;
+    (NOTAS_SIN_RIESGO.test(sinTildes(p)) ? notas : bloqueos).push(p);
+  });
+  if (f.cuenta === 'sin_confianza') {
+    if (g.cuentas_de_confianza || g.facturas_aceptadas) bloqueos.push('trae una cuenta bancaria que no es la de confianza de este proveedor');
+    else if (g.cuentas_distintas > 1) bloqueos.push('sus facturas traen cuentas bancarias distintas: hay que confirmar cuál es la buena');
+    else bloqueos.push('trae una cuenta bancaria nueva: compruébala y da la factura por buena desde su ficha');   // confirmar al proveedor no da por buena ninguna cuenta
+  }
+  return { bloqueos: bloqueos, notas: notas };
+}
+function frasesCuenta(g) {
+  var conCuenta = g.facturas.filter(function (f) { return f.cuenta !== 'ninguna'; }).length;
+  var otra = g.facturas.filter(function (f) { return f.cuenta === 'sin_confianza'; }).length;
+  if (!conCuenta) return ['Sus facturas no traen cuenta bancaria.', ''];
+  if (g.cuentas_de_confianza) return otra ? [otra + (otra === 1 ? ' factura trae' : ' facturas traen') + ' una cuenta distinta de la de confianza: seguirá' + (otra === 1 ? '' : 'n') + ' parada' + (otra === 1 ? '' : 's') + ' por la cuenta.', 'aviso']
+                                          : ['Sus facturas traen la cuenta de confianza de este proveedor.', ''];
+  if (g.facturas_aceptadas) return ['Tiene facturas aceptadas sin cuenta y ahora trae una: las que la traen seguirán paradas por la cuenta.', 'aviso'];
+  if (g.cuentas_distintas > 1) return ['Sus facturas traen ' + g.cuentas_distintas + ' cuentas bancarias distintas: las que traen cuenta seguirán paradas hasta que alguien confirme cuál es la buena.', 'aviso'];
+  return ['Sus facturas traen una cuenta bancaria nueva. Confirmar al proveedor no la da por buena: las que la traen seguirán en Por revisar hasta que compruebes la cuenta (por teléfono, por ejemplo) y aceptes la factura desde su ficha.', 'aviso'];
+}
+function tarjetaProveedoresPorConfirmar(v) {
+  var caja = h('section', { class: 'tarjeta proveedores-confirmar', 'aria-label': 'Proveedores por confirmar', hidden: 'hidden' });
+  v.appendChild(caja);
+  var empresa = S.empresaRev;
+  function pedir() {
+    return rpc('panel_proveedores_por_confirmar').then(function (grupos) {
+      return (grupos || []).filter(function (g) { return !empresa || g.facturas.some(function (f) { return f.empresa === empresa; }); });
+    });
+  }
+  pedir().then(function (grupos) {
+    if (!grupos.length) { caja.remove(); return; }
+    var pendientes = grupos.filter(function (g) { return !g.confirmado; });
+    var total = pendientes.reduce(function (n, g) { return n + g.facturas.length; }, 0);
+    caja.textContent = ''; caja.hidden = false;
+    if (!pendientes.length) {      // todos confirmados: el programa del ordenador aún no ha pasado por sus facturas
+      caja.appendChild(h('h2', { class: 'subtitulo' }, 'Proveedores confirmados'));
+      caja.appendChild(h('p', { class: 'sub' }, 'El programa está revisando sus facturas una a una; las que lleven otros avisos seguirán en Por revisar.'));
+    } else {
+      caja.appendChild(h('h2', { class: 'subtitulo' }, pendientes.length === 1 ? '1 proveedor por confirmar' : pendientes.length + ' proveedores por confirmar'));
+      caja.appendChild(h('p', { class: 'sub' }, (total === 1 ? '1 factura está parada' : total + ' facturas están paradas') +
+        ' porque su proveedor es nuevo. Están juntas por NIF: confirma cada proveedor una vez y el programa volverá a revisar sus facturas una a una.' +
+        (empresa ? ' Se ven los proveedores con facturas de ' + empresa + ', con todas sus facturas del grupo.' : '')));
+    }
+    caja.appendChild(h('button', { type: 'button', class: 'boton principal', id: 'verProveedoresConfirmar', 'data-foco': 'proveedores-confirmar', onclick: function (ev) {
+      // Siempre la lista de AHORA: se confirma sobre lo que hay, no sobre lo que había al cargar la página
+      var boton = ev.currentTarget; boton.disabled = true;
+      pedir().then(function (actuales) { boton.disabled = false; abrir(actuales); },
+                   function (e) { boton.disabled = false; avisar('No se han podido cargar los proveedores por confirmar: ' + mensajeError(e)); });
+    } }, 'Ver los proveedores'));
+  }).catch(function (e) {
+    if (/Could not find the function/i.test(String(e && e.message || ''))) { caja.remove(); return; }       // la base de datos aún no lo tiene
+    caja.textContent = ''; caja.hidden = false; caja.appendChild(h('p', { class: 'sub' }, 'No se han podido cargar los proveedores por confirmar: ' + mensajeError(e)));
+  });
+  function abrir(grupos) {
+    var lista = h('ul', { class: 'lista-lote lista-proveedores' }, grupos.map(function (g, i) {
+      var nombres = (g.nombres || []).map(texto), cuenta = frasesCuenta(g);
+      var previstos = g.facturas.map(function (f) { return previstoFactura(f, g); });
+      var pasan = previstos.filter(function (p) { return !p.bloqueos.length; }).length;
+      var estado = h('span', { class: 'lote-estado', role: 'status' });
+      var boton = g.confirmado ? null : h('button', { type: 'button', class: 'boton revisar', 'data-nif': g.nif, onclick: async function () {
+        var quien = (nombres[0] || 'sin nombre') + ' (NIF ' + g.nif + ')';
+        if (!await confirmar('¿Confirmas que ' + quien + ' es un proveedor real de la empresa?\n\n' +
+            'El programa volverá a revisar sus ' + g.facturas.length + (g.facturas.length === 1 ? ' factura' : ' facturas') + ' una a una: ' +
+            (pasan === 1 ? '1 pasará' : pasan + ' pasarán') + ' a procesadas y ' + (g.facturas.length - pasan) + ' seguirán en Por revisar por otros avisos (cuenta bancaria, importes, repetidas…).' +
+            '\n\nConfirmar al proveedor no aprueba ningún pago ni da por buena ninguna cuenta bancaria: las facturas con una cuenta que no es de confianza siguen en Por revisar.' + (nombres.length > 1 ? '\n\nOjo: aparece con ' + nombres.length + ' nombres distintos.' : ''),
+            { si: 'Sí, lo conozco: confirmar', focoEnNo: true })) return;
+        boton.disabled = true; estado.textContent = 'Confirmando…';
+        rpc('panel_confirmar_proveedor', { p_nif: g.nif, p_facturas: g.facturas.map(function (f) { return f.empresa + '|' + f.id; }) }).then(function (r) {
+          cerrarModal();
+          avisoBreve((r && r.ya_estaba ? 'Ese proveedor ya estaba confirmado' : 'Proveedor confirmado') + '. El programa revisará sus facturas en uno o dos minutos; las que lleven otros avisos seguirán en Por revisar.');
+          S.firmaDatos = null;          // la lista de Por revisar no cambia todavía, pero la tarjeta sí: se repinta
+          cargar(false);
+        }, function (e) { boton.disabled = false; estado.textContent = 'No se ha confirmado: ' + mensajeError(e); });
+      } }, 'Confirmar proveedor');
+      return h('li', { class: 'grupo-proveedor' }, [
+        h('div', { class: 'cabecera-proveedor' }, [h('b', {}, nombres.join(' / ') || 'Sin nombre'), ' · NIF ', h('span', { class: 'nif' }, g.nif),
+          ' · ' + (g.facturas.length === 1 ? '1 factura' : g.facturas.length + ' facturas'),
+          nombres.length > 1 ? h('span', { class: 'pill aviso' }, 'Aparece con ' + nombres.length + ' nombres') : null,
+          g.confirmado ? h('span', { class: 'pill ok' }, 'Confirmado: el programa está revisando sus facturas') : null]),
+        h('p', { class: 'nota-lote' + (cuenta[1] ? ' aviso-cuenta' : '') }, cuenta[0]),
+        h('ul', {}, g.facturas.map(function (f, j) {
+          var p = previstos[j];
+          return h('li', {}, [etiquetaDocumento('facturas', { num_factura: f.numero, fecha: f.fecha, total: f.total, nombre: f.nombre }, f.id), ' · ' + f.empresa + ' ',
+            p.bloqueos.length ? h('span', { class: 'pill aviso' }, 'Seguirá en Por revisar') : h('span', { class: 'pill ok' }, 'Pasará a procesada'),
+            p.bloqueos.length ? h('span', { class: 'nota-lote' }, ' Motivo: ' + p.bloqueos.join('; ')) : null,
+            p.notas.length ? h('span', { class: 'nota-lote' }, ' Notas (no paran): ' + p.notas.join('; ')) : null]);
+        })),
+        boton ? h('div', { class: 'barra' }, [boton, estado]) : null]);
+    }));
+    abrirModal('Proveedores por confirmar', h('div', { class: 'empresas-nuevas-lista' }, [
+      h('p', {}, 'El programa para la primera factura de cada proveedor para que nadie cuele una factura falsa. Confirma SOLO los proveedores que conoces o has comprobado.'),
+      h('p', { class: 'sub' }, 'Al confirmar, cada factura se vuelve a revisar por separado: se quita el aviso de proveedor nuevo y se conservan todos los demás. Lo previsto se calcula aquí; lo decide el programa del ordenador.'),
+      lista]));
+  }
 }
 // «Pack por confirmar», por grupos: cada tarjeta es un albarán con todos los papeles que el programa cree que van con él.
 function tarjetasDePacks(v, propuestas) {
@@ -2557,6 +2921,16 @@ function vRevision(v, lista) {
     setTimeout(pintarSubidas, 0);
   }
   var delTipo = lista.filter(function (x) { return S.filtro ? x.tipo === S.filtro : !repetida(x); });
+  // (2-dic-2026, maqueta «Por revisar») cuántos documentos necesitan una comprobación y un botón para empezar por el primero
+  // (al guardar o descartar, la ficha pasa sola al siguiente: trasRevisar)
+  var cab = v.querySelector('.cab-vista'), totalRevisar = lista.filter(function (x) { return !repetida(x); }).length;
+  if (cab && totalRevisar) {
+    var resumen = cab.querySelector('.sub');
+    if (resumen) resumen.textContent = totalRevisar + (totalRevisar === 1 ? ' documento necesita' : ' documentos necesitan') + ' una comprobación. Ábrelos, corrige lo que haga falta y márcalos como revisados.';
+    cab.appendChild(h('button', { type: 'button', class: 'boton principal empezar-revisar', 'data-foco': 'empezar-revisar', onclick: function () {
+      var primera = v.querySelector('.tabla tbody tr.abrible .abrir-fila'); if (primera) primera.click();
+    } }, 'Revisar pendientes'));          // (3-dic-2026) la misma acción dominante que en Inicio
+  }
   // (2-dic-2026) Filtro por empresa: en Inicio, «N por revisar» de una empresa llevaba a la lista de todas
   var porEmpresa = {};
   delTipo.forEach(function (x) { if (x.empresa && x.empresa !== '_revision') porEmpresa[x.empresa] = (porEmpresa[x.empresa] || 0) + 1; });
@@ -2567,8 +2941,10 @@ function vRevision(v, lista) {
   delTipo.forEach(function (x) { motivosDe(x).forEach(function (m) { cuantos[m] = (cuantos[m] || 0) + 1; }); });
   if (S.motivo && !cuantos[S.motivo]) S.motivo = '';
   var filas = delTipo.filter(function (x) { return !S.motivo || motivosDe(x).indexOf(S.motivo) >= 0; });
-  v.appendChild(h('p', { class: 'sub' }, 'Un albarán solo aparece aquí si lleva más de ' + DIAS_AVISO_ALBARAN + ' días sin su factura: es normal que el albarán llegue antes. ' +
-    'Para quitar un documento de esta lista pulsa "Guardar y marcar revisado" o "Descartar".'));
+  // (3-dic-2026, prototipo de diseño) La explicación, plegada: se lee cuando hace falta y no empuja la lista hacia abajo
+  v.appendChild(h('details', { class: 'ayuda-plegable' }, [h('summary', {}, '¿Por qué está aquí cada documento?'),
+    h('p', { class: 'sub' }, 'Un albarán solo aparece aquí si lleva más de ' + DIAS_AVISO_ALBARAN + ' días sin su factura: es normal que el albarán llegue antes. ' +
+    'Para quitar un documento de esta lista pulsa "Marcar revisado y siguiente" o "Descartar".')]));
   if (!filas.length) { v.appendChild(h('div', { class: 'tarjeta vacio' }, 'No hay nada pendiente de revisar.')); return; }
   var nombresMotivo = Object.keys(cuantos).sort(function (a, b) { return cuantos[b] - cuantos[a] || (a < b ? -1 : 1); });
   var filtros = [];
@@ -2588,8 +2964,14 @@ function vRevision(v, lista) {
     filtros.push(h('label', { class: 'campo-lote' }, ['Ver solo los de un motivo: ', selMotivo]));
   }
   if (filtros.length) v.appendChild(h('div', { class: 'barra' }, filtros));
-  if (puede && !S.motivo && (!S.filtro || S.filtro === 'Factura a revisar')) tarjetaEmpresasNuevas(v, lista);
-  if (puede && S.filtro === 'Pack por confirmar') tarjetasDePacks(v, propuestas);
+  // (2-dic-2026, auditoría) Con una empresa elegida, las tarjetas tampoco enseñan (ni dejan aplicar) nada de las demás
+  function deLaEmpresa(x) { return !S.empresaRev || x.empresa === S.empresaRev; }
+  if (puede && !S.motivo && (!S.filtro || S.filtro === 'Factura a revisar')) { tarjetaProveedoresPorConfirmar(v); tarjetaEmpresasNuevas(v, lista.filter(deLaEmpresa)); }
+  if (puede && S.filtro === 'Pack por confirmar') {
+    var propuestasVistas = {};
+    Object.keys(propuestas).forEach(function (k) { if (deLaEmpresa(propuestas[k])) propuestasVistas[k] = propuestas[k]; });
+    tarjetasDePacks(v, propuestasVistas);
+  }
 
   // ---- Marcar varios y decidir de una vez ----
   function marcable(x) { return puede && !(ENVIADOS_TACHADO[x.id] && x.tipo === 'Revisión manual'); }
@@ -2623,11 +3005,11 @@ function vRevision(v, lista) {
         anunciar(quitar ? 'Ninguno marcado' : marcables.length + ' marcados');
       }));
       if (!n) { b.appendChild(h('span', { class: 'lote-estado' }, 'Marca varios documentos para decidir sobre todos a la vez.')); return; }
-      b.appendChild(h('span', { class: 'lote-estado', role: 'status' }, n === 1 ? '1 marcado:' : n + ' marcados:'));
+      b.appendChild(h('span', { class: 'lote-estado', role: 'status' }, (n === 1 ? '1 marcado' : n + ' marcados') + ' · ' + alcanceLote(e) + ':'));
       if (revisables.length) b.appendChild(boton('Dar por revisados (' + seguros.length + ')', 'revisar lote-revisar', async function () {
         var fuera = revisables.length - seguros.length;
         if (!seguros.length) { await avisar('Estos documentos hay que abrirlos uno a uno\n\nLlevan un aviso de cuenta bancaria, de documento repetido o de importes que no cuadran: eso no se da por bueno sin mirarlo.'); return; }
-        if (!await confirmar('¿Dar por revisados ' + (seguros.length === 1 ? 'este documento' : 'estos ' + seguros.length + ' documentos') + ' sin abrirlos?\n\nQuedan como Procesado, con los datos que tienen ahora.' +
+        if (!await confirmar('¿Dar por revisados ' + (seguros.length === 1 ? 'este documento' : 'estos ' + seguros.length + ' documentos') + ' sin abrirlos?\n\nAfecta a: ' + alcanceLote(seguros) + '. Quedan como Procesado, con los datos que tienen ahora.' +
           (fuera ? ' ' + fuera + ' no se toca' + (fuera === 1 ? '' : 'n') + ': lleva' + (fuera === 1 ? '' : 'n') + ' un aviso de cuenta bancaria, de repetido o de importes y hay que abrirlo' + (fuera === 1 ? '' : 's') + '.' : ''),
           { si: 'Dar por revisados', focoEnNo: true })) return;
         lanzar('Guardando', seguros, function (x) {
@@ -2636,12 +3018,12 @@ function vRevision(v, lista) {
         }, seguros.length === 1 ? 'documento dado por revisado' : 'documentos dados por revisados');
       }));
       if (sinFactura.length) b.appendChild(boton('Seguir esperando la factura (' + sinFactura.length + ')', 'lote-esperar', async function () {
-        if (!await confirmar('¿Seguir esperando la factura de ' + (sinFactura.length === 1 ? 'este albarán' : 'estos ' + sinFactura.length + ' albaranes') + '?\n\nSalen de esta lista y el programa volverá a avisar más adelante si la factura sigue sin llegar. No cambia nada más.', { si: 'Seguir esperando' })) return;
+        if (!await confirmar('¿Seguir esperando la factura de ' + (sinFactura.length === 1 ? 'este albarán' : 'estos ' + sinFactura.length + ' albaranes') + '?\n\nAfecta a: ' + alcanceLote(sinFactura) + '. Salen de esta lista y el programa volverá a avisar más adelante si la factura sigue sin llegar. No cambia nada más.', { si: 'Seguir esperando' })) return;
         lanzar('Anotando', sinFactura, function (x) { return rpc('panel_posponer_aviso_albaran', { p_empresa: x.empresa, p_id: x.id }); },
           sinFactura.length === 1 ? 'albarán sigue esperando su factura' : 'albaranes siguen esperando su factura');
       }));
       if (descartables.length) b.appendChild(boton('Descartar (' + descartables.length + ')', 'peligro lote-descartar', async function () {
-        if (!await confirmar('¿Descartar ' + (descartables.length === 1 ? 'este documento' : 'estos ' + descartables.length + ' documentos') + '?\n\nNo se borran: quedan como Descartado y se pueden volver a ver en Facturas, Albaranes o Tickets, con el filtro «Descartados».',
+        if (!await confirmar('¿Descartar ' + (descartables.length === 1 ? 'este documento' : 'estos ' + descartables.length + ' documentos') + '?\n\nAfecta a: ' + alcanceLote(descartables) + '. No se borran: quedan como Descartado y se pueden volver a ver en Facturas, Albaranes o Tickets, con el filtro «Descartados».',
           { si: 'Descartar', peligro: true })) return;
         lanzar('Descartando', descartables, function (x) {
           return x.hoja === 'tickets' ? rpc('panel_descartar_ticket', { p_id: x.id }) : rpc('panel_descartar', { p_empresa: x.empresa, p_hoja: x.hoja, p_id: x.id });
@@ -2651,7 +3033,7 @@ function vRevision(v, lista) {
       // Una tabla de precios sin remitente comprobado no entra aquí: darla por buena se decide una a una, en su ficha.
       var releibles = e.filter(function (x) { return x.tipo === 'Revisión manual' && !/^Tabla de precios (en un correo|de un remitente)/.test(texto(x.motivo)); });
       if (releibles.length) b.appendChild(boton('Volver a leer (' + releibles.length + ')', 'lote-releer', async function () {
-        if (!await confirmar('¿Volver a leer ' + (releibles.length === 1 ? 'este documento' : 'estos ' + releibles.length + ' documentos') + '?\n\nEl programa los lee otra vez tal como llegaron, con el mismo tachado automático. Tarda uno o dos minutos y cada lectura cuesta unos céntimos de IA.',
+        if (!await confirmar('¿Volver a leer ' + (releibles.length === 1 ? 'este documento' : 'estos ' + releibles.length + ' documentos') + '?\n\nAfecta a: ' + alcanceLote(releibles) + '. El programa los lee otra vez tal como llegaron, con el mismo tachado automático. Tarda uno o dos minutos y cada lectura cuesta unos céntimos de IA.',
           { si: 'Volver a leer' })) return;
         lanzar('Pidiendo', releibles, function (x) { return rpc('panel_reintentar_revision', { p_rev: x.id }); },
           releibles.length === 1 ? 'documento se volverá a leer en uno o dos minutos' : 'documentos se volverán a leer en uno o dos minutos');
@@ -2659,19 +3041,19 @@ function vRevision(v, lista) {
       if (packsMarcados.length) {
         var papeles = packsMarcados.map(function (x) { return propuestas[x.empresa + '|' + x.id]; });
         b.appendChild(boton('Van juntos (' + papeles.length + ')', 'principal lote-juntar', async function () {
-          if (!await confirmar('¿Juntar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' con el albarán que propone el programa?\n\nCada uno queda como anexo del albarán que dice su fila. Se puede deshacer justo después con «Deshacer», o más tarde en la ficha con «Soltar del pack».',
+          if (!await confirmar('¿Juntar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' con el albarán que propone el programa?\n\nAfecta a: ' + alcanceLote(packsMarcados) + '. Cada uno queda como anexo del albarán que dice su fila. Se puede deshacer justo después con «Deshacer», o más tarde en la ficha con «Soltar del pack».',
             { si: 'Van juntos' })) return;
           ocupado = true; pintarBarras();
           juntarPapeles(papeles, propuestas).then(function (r) { return finDelLote(r, r.bien.length === 1 ? 'papel juntado con su albarán' : 'papeles juntados con su albarán', deshacerJuntar(r.bien)); });
         }));
         b.appendChild(boton('Son copias: descartar (' + papeles.length + ')', 'peligro lote-copias', async function () {
-          if (!await confirmar('¿Descartar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' porque ' + (papeles.length === 1 ? 'es una copia' : 'son copias') + ' del albarán propuesto?\n\nSe descarta el papel de cada fila, NO el albarán con el que iría. No se borran: quedan como Descartado y se ven en Albaranes, en «Descartados».',
+          if (!await confirmar('¿Descartar ' + (papeles.length === 1 ? 'este papel' : 'estos ' + papeles.length + ' papeles') + ' porque ' + (papeles.length === 1 ? 'es una copia' : 'son copias') + ' del albarán propuesto?\n\nAfecta a: ' + alcanceLote(packsMarcados) + '. Se descarta el papel de cada fila, NO el albarán con el que iría. No se borran: quedan como Descartado y se ven en Albaranes, en «Descartados».',
             { si: 'Descartar las copias', peligro: true })) return;
           lanzar('Descartando', papeles, function (q) { return rpc('panel_descartar', { p_empresa: q.empresa, p_hoja: 'albaranes', p_id: q.id }); },
             papeles.length === 1 ? 'copia descartada' : 'copias descartadas');
         }));
         b.appendChild(boton('No van juntos (' + papeles.length + ')', 'lote-rechazar', async function () {
-          if (!await confirmar('¿Anotar que ' + (papeles.length === 1 ? 'este papel no va' : 'estos ' + papeles.length + ' papeles no van') + ' con el albarán propuesto?\n\nEl programa no lo volverá a proponer.', { si: 'No van juntos' })) return;
+          if (!await confirmar('¿Anotar que ' + (papeles.length === 1 ? 'este papel no va' : 'estos ' + papeles.length + ' papeles no van') + ' con el albarán propuesto?\n\nAfecta a: ' + alcanceLote(packsMarcados) + '. El programa no lo volverá a proponer.', { si: 'No van juntos' })) return;
           lanzar('Anotando', papeles, function (p) { return rpc('panel_rechazar_pack', { p_empresa: p.empresa, p_id: p.id }); }, papeles.length === 1 ? 'propuesta rechazada' : 'propuestas rechazadas');
         }));
       }
@@ -2680,10 +3062,26 @@ function vRevision(v, lista) {
   function barraLote() { var b = h('div', { class: 'barra lote', role: 'group', 'aria-label': 'Acciones sobre los documentos marcados' }); barras.push(b); return b; }
   if (marcables.length) v.appendChild(barraLote());
 
-  // Primera columna: lo que se reconoce (número, "Ticket" o el nombre del archivo) y el ID en pequeño
+  // (2-dic-2026, auditoría y maqueta «Por revisar») Una fila se reconoce de un vistazo: QUÉ documento (quién y su número;
+  // debajo, la fecha y el importe), de qué EMPRESA y QUÉ REVISAR. Antes eran siete columnas y el motivo quedaba al final,
+  // fuera de la pantalla en un portátil. Los datos son los mismos; solo cambia dónde van.
   function celdaDocumento(x) {
     var que = x.hoja === 'tickets' ? 'Ticket' : x.hoja === 'revision' ? (x.numero || 'Sin leer') : (x.numero || 'sin número');
-    return h('span', { class: 'nombre-doc' }, [que, h('small', { class: 'id-doc' }, x.id)]);
+    var quien = texto(x.nombre).trim(), detalle = [fecha(x.fecha), x.total === null || x.total === undefined || x.total === '' ? '' : euros(x.total)].filter(Boolean).join(' · ');
+    return h('span', { class: 'nombre-doc doc-revision' }, [quien ? h('b', { class: 'quien' }, quien) : null, quien ? ' · ' : null, que, h('small', { class: 'id-doc' }, x.id),
+      detalle ? h('span', { class: 'detalle-doc' }, detalle) : null]);
+  }
+  // Los avisos que nunca se dan por buenos sin mirarlos (cuenta bancaria, repetido, importes: NO_EN_LOTE) van en amarillo,
+  // el color de las incidencias
+  function celdaQueRevisar(x) {
+    var enviado = ENVIADOS_TACHADO[x.id] && x.tipo === 'Revisión manual';
+    // (3-dic-2026, prototipo de diseño) Primero el motivo (lo que hay que hacer); detrás, en pequeño y sin color, qué
+    // clase de pendiente es. Antes la etiqueta («Factura a revisar») iba delante y repetía lo que ya dice el documento.
+    var CORTO = { 'Factura a revisar': 'Factura', 'Albarán a revisar': 'Albarán', 'Albarán sin factura': 'Sin factura', 'Pack por confirmar': 'Pack', 'Ticket a revisar': 'Ticket', 'Revisión manual': 'Revisión manual' };
+    var pill = enviado ? h('span', { class: 'pill ok' }, 'Enviado a la IA') : h('span', { class: 'pill tipo-pendiente', title: x.tipo }, CORTO[x.tipo] || x.tipo);
+    var motivo = enviado ? 'Copia tachada enviada: se está leyendo (tarda un minuto)' : celdaMotivo(x);
+    var grave = !enviado && NO_EN_LOTE.test(sinTildes(texto(x.motivo)));
+    return h('span', { class: 'que-revisar' }, [h('span', { class: 'motivo-revision' + (grave ? ' incidencia' : '') }, motivo), ' ', pill]);
   }
   // "Pack por confirmar": el programa escribe "¿Va con VTX-0069 · motivo?". Se enseña con el nombre de ese albarán.
   var packs = [];
@@ -2697,12 +3095,11 @@ function vRevision(v, lista) {
     var hueco = h('span', {}, x.motivo); packs.push([hueco, m[1], m[2] || '', x.empresa]);
     return hueco;
   }
-  tabla(v, ['Documento', 'Qué pasa', 'Empresa', 'Fecha', 'Cliente / proveedor', { t: 'Importe', num: 1 }, { t: 'Motivo', largo: 1 }], filas.map(function (x) {
+  tabla(v, ['Documento', 'Empresa', { t: 'Qué revisar', largo: 1 }, { t: 'Abrir', abrir: 1 }], filas.map(function (x) {
     return { clave: x.hoja + '|' + x.empresa + '|' + x.id + '|' + x.tipo, mini: { hoja: x.hoja, id: x.id }, abrir: function () { if (x.hoja === 'tickets') { abrirDesdeHistorial({ hoja: 'tickets', id_doc: x.id }); return; }
         abrirFichaPorId(x.hoja === 'facturas' ? 'Factura' : x.hoja === 'albaranes' ? 'Albarán' : 'Revisión manual', x.empresa, x.hoja, x.id); },
-      celdas: [celdaDocumento(x), ENVIADOS_TACHADO[x.id] && x.tipo === 'Revisión manual' ? h('span', { class: 'pill ok' }, 'Enviado a la IA') : pillEstado(x.tipo === 'Albarán sin factura' ? 'Sin factura' : x.tipo),
-        x.empresa === '_revision' || !x.empresa ? '—' : x.empresa, fecha(x.fecha), x.nombre, { t: x.total === null || x.total === undefined ? '' : euros(x.total), num: 1 },
-        ENVIADOS_TACHADO[x.id] && x.tipo === 'Revisión manual' ? 'Copia tachada enviada: se está leyendo (tarda un minuto)' : celdaMotivo(x)] };
+      celdas: [celdaDocumento(x), x.empresa === '_revision' || !x.empresa ? '—' : x.empresa, celdaQueRevisar(x),
+        h('span', { class: 'abrir-flecha', 'aria-hidden': 'true' }, 'Abrir →')] };       // solo se ve: la fila entera ya es el botón «Abrir»
   }), 'Revisión');
   // Casilla para marcar, delante del nombre de cada fila (no es una fila ni una columna nueva: las flechas y los recuentos
   // siguen igual). Pulsar la casilla no abre la ficha.
@@ -2732,6 +3129,7 @@ function vRevision(v, lista) {
   });
 }
 function abrirFichaPorId(titulo, empresa, hoja, id) {
+  if (!abridorFicha) abridorFicha = function () { abrirFichaPorId(titulo, empresa, hoja, id); };     // (2-dic-2026) para «Adelante»
   abrirModal(titulo + ' · ' + id, h('div', { class: 'cargando', role: 'status' }, 'Cargando documento…'));
   var numero = secuenciaFicha;
   var q = sb.from(hoja).select('*').eq('id_doc', id); if (hoja !== 'revision') q = q.eq('empresa', empresa);
@@ -3161,12 +3559,20 @@ function crearVisor(visor, url, nombre, aparte) {
     boton('−', 'Alejar', function () { cambiarZoom(zoom / ZOOM_PASO); }), etiqueta, boton('+', 'Acercar', function () { cambiarZoom(zoom * ZOOM_PASO); }),
     boton('Ajustar', 'Ajustar al ancho', function () { cambiarZoom(1); }),
     boton('↺', 'Girar a la izquierda', function () { girar(-90); }), boton('↻', 'Girar a la derecha', function () { girar(90); }), ayuda]);
+  // (2-dic-2026, auditoría) Alternativa al dibujo para quien usa lector de pantalla: el TEXTO del PDF, página a página, a
+  // petición. Solo en este visor, que enseña un archivo que la persona ya tiene permiso para ver (queda apuntado como «Ver
+  // documento») y cuyo texto es el mismo que se ve. NUNCA en la pantalla de tachar a mano: allí el texto de debajo de un
+  // recuadro es justo lo que se quiere ocultar (ver tachadoManual: pinta imágenes y no lee el texto del original).
+  var botonTexto = h('button', { type: 'button', class: 'boton', hidden: 'hidden', 'aria-expanded': 'false', title: 'Ver el texto del documento (para lector de pantalla o para copiarlo)',
+    onclick: function () { verTexto(); } }, 'Texto');
+  barra.insertBefore(botonTexto, ayuda);
+  var cajaTexto = h('div', { class: 'visor-texto', role: 'region', 'aria-label': 'Texto del documento', tabindex: '-1', hidden: 'hidden' });
   var lista = h('div', { class: 'visor-hojas' }, h('p', { class: 'vacio', role: 'status' }, 'Abriendo…'));
   // (23-nov-2026, accesibilidad) la ayuda de la zona del documento dice también las teclas (antes solo el ratón)
   var idTeclas = 'teclasVisor' + (++crearVisor.cuenta);
   var teclas = h('span', { class: 'solo-lector', id: idTeclas }, 'Teclas: más y menos para el tamaño, 0 para ajustarlo al ancho, flechas para moverte.');
   var zona = h('div', { class: 'visor-zona', tabindex: '0', role: 'group', 'aria-label': 'Vista previa de ' + nombre, 'aria-describedby': idTeclas }, lista);
-  visor.appendChild(h('div', { class: 'visor-caja' }, [barra, teclas, zona]));
+  visor.appendChild(h('div', { class: 'visor-caja' }, [barra, teclas, zona, cajaTexto]));
   function noDisponible() { lista.textContent = ''; lista.appendChild(h('p', { class: 'vacio' }, 'La vista previa no está disponible. Puedes continuar revisando los datos.')); }
   // Tamaño en pantalla de cada hoja: el ancho del visor × el zoom (100 % = ajustado al ancho)
   // (30-nov-2026, aviso de la persona: «los documentos de lado se buggean moviéndose todo el rato») El ancho útil se
@@ -3216,7 +3622,27 @@ function crearVisor(visor, url, nombre, aparte) {
     lista.textContent = ''; lista.appendChild(el); hojas = [{ el: el }]; colocar();
   }
   // PDF: se pintan las páginas que se ven (y las de alrededor) a la resolución del tamaño actual
-  function seVe(p) { var arriba = p.el.offsetTop, margen = zona.clientHeight; return arriba + p.el.offsetHeight > zona.scrollTop - margen && arriba < zona.scrollTop + zona.clientHeight + margen; }
+  function seVe(p, pantallas) {
+    var arriba = p.el.offsetTop, margen = zona.clientHeight * (pantallas || 1);
+    return arriba + p.el.offsetHeight > zona.scrollTop - margen && arriba < zona.scrollTop + zona.clientHeight + margen;
+  }
+  // (2-dic-2026, auditoría) Una página que no se deja abrir o pintar lo dice en su sitio, con «Reintentar esta página»;
+  // las demás se siguen viendo. Antes el fallo de una cortaba el pintado de todas las de detrás, sin aviso.
+  function marcarFallo(p, n) {
+    if (p.fallo) return;
+    p.el.setAttribute('aria-label', 'Página ' + n + ' de ' + hojas.length + ': no se ha podido pintar');
+    p.fallo = h('p', { class: 'visor-fallo-pagina', role: 'status' }, ['No se ha podido pintar la página ' + n + '. ',
+      h('button', { type: 'button', class: 'boton secundario', onclick: function () {
+        if (p.fallo) p.fallo.remove(); p.fallo = null; p.ancho = 0; p.sinPagina = false;
+        p.el.setAttribute('aria-label', 'Página ' + n + ' de ' + hojas.length + ' de ' + nombre); pintar();
+      } }, 'Reintentar esta página')]);
+    if (p.el.parentNode) p.el.parentNode.insertBefore(p.fallo, p.el.nextSibling);
+  }
+  // Memoria: una página pintada ocupa unos 6 MB. Las que quedan a más de PANTALLAS_PARA_SOLTAR pantallas se sueltan (se
+  // vuelven a pintar al volver a ellas); antes solo se soltaban si además había cambiado el tamaño, y al recorrer un PDF
+  // largo se quedaban todas en memoria.
+  var PANTALLAS_PARA_SOLTAR = 3;
+  function liberar(p) { p.el.width = p.el.height = 1; p.ancho = 0; }
   function pintarLuego() { if (!pdf || !vivo) return; clearTimeout(temporizador); temporizador = setTimeout(pintar, 120); }
   async function pintar() {
     var mio = ++turno;
@@ -3226,24 +3652,55 @@ function crearVisor(visor, url, nombre, aparte) {
         var p = hojas[i], ancho = p.el.clientWidth;
         if (!vivo || mio !== turno || !pdf) return;
         if (!ancho) continue;
-        if (!seVe(p)) { if (p.ancho && p.ancho !== ancho) { p.el.width = p.el.height = 1; p.ancho = 0; } continue; }   // lejos y con otro tamaño: se suelta su memoria
-        if (p.ancho === ancho) continue;
-        var pagina = await pdf.getPage(i + 1);
-        if (!vivo || mio !== turno) return;
-        var rotacion = ((pagina.rotate || 0) + giro) % 360, v1 = pagina.getViewport({ scale: 1, rotation: rotacion });
-        var escala = Math.min(ancho * (window.devicePixelRatio || 1) / v1.width, Math.sqrt(PIXELES_MAXIMOS_HOJA / (v1.width * v1.height)));
-        var vp = pagina.getViewport({ scale: escala, rotation: rotacion }), borrador = lienzo(vp.width, vp.height), cx = borrador.getContext('2d');
-        cx.fillStyle = '#fff'; cx.fillRect(0, 0, borrador.width, borrador.height);
-        await pagina.render({ canvasContext: cx, viewport: vp }).promise;
-        if (!vivo || mio !== turno) return;
-        p.el.width = borrador.width; p.el.height = borrador.height; p.el.getContext('2d').drawImage(borrador, 0, 0); p.ancho = ancho;
+        if (!seVe(p)) { if (p.ancho && (p.ancho !== ancho || !seVe(p, PANTALLAS_PARA_SOLTAR))) liberar(p); continue; }   // lejos: se suelta su memoria
+        if (p.ancho === ancho || p.fallo) continue;
+        try {
+          var pagina = await pdf.getPage(i + 1);
+          if (!vivo || mio !== turno) return;
+          var rotacion = ((pagina.rotate || 0) + giro) % 360, v1 = pagina.getViewport({ scale: 1, rotation: rotacion });
+          var escala = Math.min(ancho * (window.devicePixelRatio || 1) / v1.width, Math.sqrt(PIXELES_MAXIMOS_HOJA / (v1.width * v1.height)));
+          var vp = pagina.getViewport({ scale: escala, rotation: rotacion }), borrador = lienzo(vp.width, vp.height), cx = borrador.getContext('2d');
+          cx.fillStyle = '#fff'; cx.fillRect(0, 0, borrador.width, borrador.height);
+          await pagina.render({ canvasContext: cx, viewport: vp }).promise;
+          if (!vivo || mio !== turno) return;
+          p.el.width = borrador.width; p.el.height = borrador.height; p.el.getContext('2d').drawImage(borrador, 0, 0); p.ancho = ancho;
+          borrador.width = borrador.height = 1;                    // el borrador también se suelta en seguida
+        } catch (e) {
+          if (!vivo || mio !== turno || !pdf) return;
+          marcarFallo(p, i + 1);                                    // esta página lo dice; se sigue con las demás
+        }
       }
-    } catch (e) { /* una página que no se deja pintar no rompe el resto del panel */ }
+    } catch (e) { /* un fallo inesperado no rompe el resto del panel */ }
+  }
+  var MAXIMO_PAGINAS_TEXTO = 60, turnoTexto = 0;
+  async function verTexto() {
+    if (!pdf) return;
+    var mio = ++turnoTexto;
+    if (!cajaTexto.hidden) { cajaTexto.hidden = true; botonTexto.setAttribute('aria-expanded', 'false'); botonTexto.textContent = 'Texto'; return; }
+    cajaTexto.hidden = false; botonTexto.setAttribute('aria-expanded', 'true'); botonTexto.textContent = 'Ocultar texto';
+    cajaTexto.textContent = ''; var aviso = h('p', { class: 'sub', role: 'status' }, 'Leyendo el texto…'); cajaTexto.appendChild(aviso);
+    var hasta = Math.min(pdf.numPages, MAXIMO_PAGINAS_TEXTO), vacias = 0;
+    for (var n = 1; n <= hasta; n++) {
+      var texto = null;
+      try {
+        var pag = await pdf.getPage(n), contenido = await pag.getTextContent();
+        texto = contenido.items.map(function (x) { return (x.str || '') + (x.hasEOL ? '\n' : ' '); }).join('').replace(/[ \t]+\n/g, '\n').trim();
+      } catch (e) { texto = null; }
+      if (!vivo || cajaTexto.hidden || mio !== turnoTexto) return;
+      if (texto === '') vacias++;
+      cajaTexto.appendChild(h('h3', {}, 'Página ' + n));
+      // siempre como texto (textContent), nunca como HTML: viene del documento
+      cajaTexto.appendChild(h('p', { class: 'visor-texto-pagina' }, texto === null ? 'No se ha podido leer el texto de esta página.'
+        : texto || 'Esta página no tiene texto escrito (es una imagen escaneada). Sus datos están en la ficha.'));
+    }
+    aviso.textContent = (hasta < pdf.numPages ? 'Texto de las primeras ' + hasta + ' de ' + pdf.numPages + ' páginas.' : 'Texto del documento.')
+      + (vacias === hasta ? ' Ninguna página tiene texto escrito: es un escaneo.' : '');
+    cajaTexto.focus();
   }
   var observador = window.ResizeObserver ? new ResizeObserver(function () { if (vivo && hojas.length) { colocar(); pintarLuego(); } }) : null;
   var este = { cerrar: function () {
     vivo = false; clearTimeout(temporizador); if (observador) observador.disconnect();
-    if (pdf) { try { var fin = pdf.destroy(); if (fin && fin.catch) fin.catch(function () {}); } catch (e) { /* ya estaba cerrado */ } pdf = null; }
+    if (pdf) { cerrarPdf(pdf); pdf = null; }
   },
     // (30-nov-2026) para «Comparar»: la zona que se desplaza, el tamaño actual y cómo ponerle otro desde fuera
     zona: zona, zoom: function () { return zoom; }, ponerZoom: function (z) { cambiarZoom(z); }, alCambiarZoom: null };
@@ -3260,6 +3717,7 @@ function crearVisor(visor, url, nombre, aparte) {
   // Arrastrar con el ratón para moverse por el documento (en el móvil se desplaza con el dedo, como siempre)
   zona.addEventListener('pointerdown', function (e) {
     if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (e.target.closest && e.target.closest('button, a, input')) return;      // (2-dic-2026) un botón dentro del documento («Reintentar esta página») se pulsa, no se arrastra
     if (e.target === zona && (e.offsetX >= zona.clientWidth || e.offsetY >= zona.clientHeight)) return;      // es la barra de desplazamiento
     arrastre = { x: e.clientX, y: e.clientY, izquierda: zona.scrollLeft, arriba: zona.scrollTop };
     try { zona.setPointerCapture(e.pointerId); } catch (err) { /* sin captura también funciona */ }
@@ -3302,19 +3760,23 @@ function crearVisor(visor, url, nombre, aparte) {
       var datos = await fetch(url).then(function (r) { if (!r.ok) throw new Error('No se pudo descargar el documento'); return r.arrayBuffer(); });
       var pdfjs = await prepararPdf();
       if (!vivo) return;
-      var abierto = await pdfjs.getDocument({ data: new Uint8Array(datos), isEvalSupported: false }).promise;
-      if (!vivo) { try { abierto.destroy(); } catch (e) { /* nada */ } return; }
+      var abierto = await pdfjs.getDocument(opcionesPdf(new Uint8Array(datos))).promise;
+      if (!vivo) { cerrarPdf(abierto); return; }
       pdf = abierto;
       var nuevas = [];
       for (var i = 1; i <= pdf.numPages; i++) {
-        var pag = await pdf.getPage(i), medida = pag.getViewport({ scale: 1, rotation: ((pag.rotate || 0) + giro) % 360 });
+        var proporcion = Math.SQRT2, sinPagina = false;            // si la página no se deja abrir: el tamaño de un A4
+        try { var pag = await pdf.getPage(i), medida = pag.getViewport({ scale: 1, rotation: ((pag.rotate || 0) + giro) % 360 }); proporcion = medida.height / medida.width; }
+        catch (e) { sinPagina = true; }
         if (!vivo) return;
         var hoja = h('canvas', { class: 'visor-hoja', role: 'img', 'aria-label': 'Página ' + i + ' de ' + pdf.numPages + ' de ' + nombre });
         hoja.width = hoja.height = 1;
-        nuevas.push({ el: hoja, proporcion: medida.height / medida.width, ancho: 0 });
+        nuevas.push({ el: hoja, proporcion: proporcion, ancho: 0, sinPagina: sinPagina });
       }
       lista.textContent = ''; nuevas.forEach(function (p) { lista.appendChild(p.el); });
       hojas = nuevas;
+      hojas.forEach(function (p, k) { if (p.sinPagina) marcarFallo(p, k + 1); });
+      botonTexto.hidden = false;
       if (pdf.numPages > 1) ayuda.textContent = pdf.numPages + ' páginas · Ctrl + rueda para acercar';
       colocar(); pintar();
     } catch (e) {
@@ -3410,6 +3872,7 @@ function vCamiones(v, d) {
     }), 'camión', 'Camiones');
 }
 function abrirCamion(m) {
+  if (!abridorFicha) abridorFicha = function () { abrirCamion(m); };      // para «Adelante»
   var titulo = m ? 'Camión ' + m : 'Piezas sin matrícula';
   abrirModal(titulo, h('div', { class: 'cargando', role: 'status' }, 'Cargando…'), null, titulo);
   fichaActual = { titulo: titulo, id: titulo, abrir: function () { abrirCamion(m); } };
@@ -3536,6 +3999,7 @@ function pintarDudosas(contenedor, dudosas, alTerminar) {
   });
 }
 function abrirDudosas() {
+  if (!abridorFicha) abridorFicha = function () { abrirDudosas(); };
   var titulo = 'Albarán o factura: ¿la misma compra?';
   abrirModal(titulo, h('div', { class: 'cargando', role: 'status' }, 'Cargando…'), null, 'Coincidencias por confirmar');
   fichaActual = { titulo: titulo, id: 'las coincidencias', abrir: abrirDudosas };
@@ -3711,9 +4175,10 @@ function vUsuarios(v, usuarios) {
       } }, 'Guardar e invitar'), reenviar])]), msg]));
   v.appendChild(h('p', { class: 'sub' }, ['Para ver cuándo ha entrado cada persona y los intentos con contraseña equivocada, abre ',
     h('button', { type: 'button', class: 'boton enlace', onclick: function () {
+      guardarFotoNav();
       clearTimeout(temporizadorBusqueda); S.vista = 'historial'; S.buscar = ''; S.tipoHis = 'accesos'; S.periodoHis = 'mes'; S.usuarioHis = ''; S.empresaHis = ''; S.pagina = 1;
       S.enfocarTitulo = true; S.focoPendiente = null;        // (23-nov-2026, accesibilidad) el foco va al título de la sección nueva
-      pintarMenu(); cargar(true); window.scrollTo(0, 0);
+      pintarMenu(); cargar(true); window.scrollTo(0, 0); apuntarNav(false);
     } }, 'Historial → Entradas al panel'), '.']));
   // El servicio anota "Ya tiene cuenta activa..." cuando la persona ya ha entrado alguna vez (no se le manda invitación)
   function yaTieneCuenta(u) { return String(u.invitacion_error || '').indexOf('Ya tiene cuenta') === 0; }
@@ -3916,9 +4381,10 @@ function historialDocumento(empresa, id) {
       })));
       lista.appendChild(h('button', { type: 'button', class: 'boton enlace suelto', onclick: function () {
         cerrarModal(); if (document.getElementById('modal').classList.contains('abierto')) return;
-        clearTimeout(temporizadorBusqueda);
+        clearTimeout(temporizadorBusqueda); guardarFotoNav();
         S.enfocarTitulo = true; S.focoPendiente = null;        // (23-nov-2026, accesibilidad) el foco va al título de la sección nueva
         S.vista = 'historial'; S.buscar = id; S.tipoHis = ''; S.periodoHis = ''; S.usuarioHis = ''; S.empresaHis = ''; S.pagina = 1; pintarMenu(); cargar(true); window.scrollTo(0, 0);
+        apuntarNav(false);
       } }, 'Ver en la pantalla Historial'));
     }).catch(function (e) { cargado = false; lista.textContent = ''; lista.appendChild(h('p', { class: 'vacio' }, 'No se ha podido cargar: ' + mensajeError(e))); });
   });
@@ -3935,39 +4401,83 @@ function exportarOriginales(v) {
     h('div', { class: 'en-linea' }, [h('label', { class: 'campo-corto' }, ['Empresa', empresaExportar]), h('label', { class: 'campo-corto' }, ['Mes (obligatorio)', mesExportar]),
       h('button', { class: 'boton', 'data-foco': 'exportar-zip', onclick: function () { exportar(empresaExportar.value, mesExportar.value, estado, mesExportar); } }, 'Descargar originales ZIP')]), estado]));
 }
+// (2-dic-2026, auditoría) La exportación ya no se queda corta en silencio:
+//  - las facturas se piden por páginas en un orden fijo (id_doc), aunque Supabase devuelva menos filas de las pedidas;
+//  - los datos de los archivos se piden por tandas (una lista enorme de ID no cabe en una sola dirección);
+//  - al final se cuadra: esperadas = exportadas + faltan, cada una que falta con su motivo, y el ZIP lleva FALTAN.txt;
+//  - si mientras tanto cambian las facturas de ese mes, se avisa de que hay que volver a exportar;
+//  - un archivo que está en la web y también en el ordenador entra UNA vez; un fallo al descargar se reintenta una vez.
+var TANDA_EXPORTAR = 100;
+function noEstaEnLaWeb(error) { return /not found|no encontrado|404/i.test((error && error.message) || ''); }
 function exportar(empresa, mes, estado, campoMes) {
-  if (!/^\d{4}-\d{2}$/.test(mes)) { mensajeEn(estado, 'Selecciona el mes (AAAA-MM).', 'error'); campoConError(campoMes, 'msgExportar'); return; }
-  estado.className = 'mensaje'; estado.textContent = 'Preparando la exportación…';
+  if (!mesValido(mes)) { mensajeEn(estado, mes ? 'El mes «' + String(mes).slice(0, 20) + '» no es válido: escríbelo como AAAA-MM, con el mes del 01 al 12.' : 'Selecciona el mes (AAAA-MM).', 'error'); campoConError(campoMes, 'msgExportar'); return; }
+  if (!empresa) { mensajeEn(estado, 'Elige la empresa.', 'error'); return; }
+  estado.className = 'mensaje'; estado.textContent = 'Preparando la exportación de ' + empresa + ' · ' + nombrePeriodo(mes) + '…';
   if (!window.JSZip) { estado.className = 'mensaje error'; estado.textContent = 'No se ha podido cargar el programa que hace el ZIP. Comprueba la conexión a internet y recarga la página.'; return; }
-  var zip = new JSZip(), total = 0, faltan = [], enElOrdenador = [];
+  var zip = new JSZip(), total = 0, faltan = [], enElOrdenador = [], metidos = {}, facturas = [];
+  function falta(id, motivo) { if (!metidos[id]) faltan.push({ id: id, motivo: motivo }); }
   function meter(f, d, blob) {
+    if (metidos[f.id_doc]) return;                                   // ya estaba (en la web y en el ordenador): entra una vez
     total += blob.size; if (total > 40 * 1024 * 1024) throw new Error('La exportación supera 40 MB; hazla por meses más cortos o descarga los archivos uno a uno.');
-    zip.file((f.id_doc + '_' + d.archivo_original).replace(/[\\/:*?"<>|]/g, '_'), blob);
+    zip.file((f.id_doc + '_' + d.archivo_original).replace(/[\\/:*?"<>|]/g, '_'), blob); metidos[f.id_doc] = true;
   }
-  function traerFaltan() { return traerParaExportar(enElOrdenador, meter, faltan, estado); }
-  consulta(sb.from('facturas').select('id_doc,num_factura,fecha,estado').eq('empresa', empresa).gte('fecha', mes + '-01').lt('fecha', siguienteMes(mes)).neq('estado', 'Descartado')).then(function (r) {
-    var facturas = r.data || [];
-    if (!facturas.length) throw new Error('No hay facturas para esa empresa y mes');
-    return consulta(sb.from('documentos').select('id_doc,archivo_original,fecha_alta').eq('empresa', empresa).in('id_doc', facturas.map(function (f) { return f.id_doc; }))).then(function (rd) {
-      var docs = {}; (rd.data || []).forEach(function (d) { docs[d.id_doc] = d; });
-      return facturas.reduce(function (p, f) {
+  function delMes() { return sb.from('facturas').select('id_doc,num_factura,fecha,estado').eq('empresa', empresa).gte('fecha', mes + '-01').lt('fecha', siguienteMes(mes)).neq('estado', 'Descartado').order('id_doc'); }
+  function bajar(ruta, vez) {
+    return Promise.resolve().then(function () { return sb.storage.from('documentos').download(ruta); })
+      .catch(function (e) { return { error: { message: (e && e.message) || 'fallo de red' } }; })
+      .then(function (rb) { return !rb.error || noEstaEnLaWeb(rb.error) || vez ? rb : bajar(ruta, 1); });     // un fallo pasajero: otra vez
+  }
+  consultaTodo(delMes).then(function (r) {
+    facturas = r.data || [];
+    if (!facturas.length) throw new Error('No hay facturas de ' + empresa + ' en ' + nombrePeriodo(mes) + '.');
+    var ids = facturas.map(function (f) { return f.id_doc; }), tandas = [], docs = {};
+    for (var i = 0; i < ids.length; i += TANDA_EXPORTAR) tandas.push(ids.slice(i, i + TANDA_EXPORTAR));
+    return tandas.reduce(function (p, t) {
+      return p.then(function () {
+        return consulta(sb.from('documentos').select('id_doc,archivo_original,fecha_alta').eq('empresa', empresa).in('id_doc', t))
+          .then(function (rd) { (rd.data || []).forEach(function (d) { docs[d.id_doc] = d; }); });
+      });
+    }, Promise.resolve()).then(function () {
+      return facturas.reduce(function (p, f, n) {
         return p.then(function () {
-          var d = docs[f.id_doc]; if (!d || !d.archivo_original) { faltan.push(f.id_doc); return; }
+          estado.textContent = 'Descargando ' + (n + 1) + ' de ' + facturas.length + '…';
+          var d = docs[f.id_doc]; if (!d || !d.archivo_original) { falta(f.id_doc, 'no tiene archivo original registrado'); return; }
           var ruta = 'originales/' + String(d.fecha_alta || '').slice(0, 7) + '/' + f.id_doc + '_' + String(d.archivo_original).replace(/[\\\/:*?"<>|#%\[\]{}]/g, '_').replace(/^[. ]+|[. ]+$/g, '');
-          return sb.storage.from('documentos').download(ruta).then(function (rb) {
-            if (rb.error) { enElOrdenador.push({ f: f, d: d, ruta: ruta }); return; }     // ya no está en la web: se trae
-            meter(f, d, rb.data);
+          return bajar(ruta).then(function (rb) {
+            if (!rb.error) { meter(f, d, rb.data); return; }
+            if (noEstaEnLaWeb(rb.error)) { enElOrdenador.push({ f: f, d: d, ruta: ruta }); return; }     // ya no está en la web: se trae
+            falta(f.id_doc, 'no se pudo descargar (' + String(rb.error.message || 'error').slice(0, 60) + ')');
           });
         });
-      }, Promise.resolve()).then(function () { return traerFaltan(); }).then(function () { return facturas.length; });
+      }, Promise.resolve());
+    }).then(function () {
+      var delOrdenador = [];
+      return traerParaExportar(enElOrdenador, meter, delOrdenador, estado).then(function () {
+        delOrdenador.forEach(function (id) { falta(id, 'ya no está en la web y el ordenador no lo ha enviado'); });
+      });
     });
-  }).then(function (n) {
-    if (faltan.length === n) throw new Error('No se ha encontrado ningún archivo original. Los archivos se guardan aquí cuando el servicio los procesa con el almacén nuevo.');
-    return rpc('panel_registrar_acceso_archivo', { p_id: empresa + ' ' + mes, p_tipo: 'zip', p_accion: 'Descargar documento' }).then(function () { return zip.generateAsync({ type: 'blob' }); }).then(function (blob) {
-      var url = URL.createObjectURL(blob), a = h('a', { href: url, download: 'Facturas_' + empresa + '_' + mes + '.zip' }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
-      estado.className = 'mensaje ok'; estado.textContent = 'Exportadas ' + (n - faltan.length) + ' facturas' + (faltan.length ? '. Sin archivo: ' + faltan.join(', ') : '.');
+  }).then(function () {
+    var exportadas = Object.keys(metidos).length;
+    faltan = faltan.filter(function (x, i, a) { return !metidos[x.id] && a.findIndex(function (y) { return y.id === x.id; }) === i; });
+    if (!exportadas) throw new Error('No se ha encontrado ningún archivo original de las ' + facturas.length + ' facturas. ' + faltan.slice(0, 5).map(function (x) { return x.id + ': ' + x.motivo; }).join('; '));
+    // ¿Han cambiado las facturas del mes mientras se preparaba? (otra persona, o el servicio, registró o descartó alguna)
+    return consultaTodo(delMes).then(function (r2) {
+      var antes = facturas.map(function (f) { return f.id_doc; }).sort().join(','), ahora = (r2.data || []).map(function (f) { return f.id_doc; }).sort().join(',');
+      var cambiado = antes !== ahora;
+      if (faltan.length || cambiado) {
+        zip.file('FALTAN.txt', ['Exportación de ' + empresa + ' · ' + nombrePeriodo(mes), 'Facturas del mes: ' + facturas.length, 'En este ZIP: ' + exportadas, 'Faltan: ' + faltan.length, '']
+          .concat(faltan.map(function (x) { return x.id + ': ' + x.motivo; }))
+          .concat(cambiado ? ['', 'Mientras se preparaba, cambiaron las facturas de este mes: vuelve a exportar para tenerlas todas.'] : []).join('\r\n'));
+      }
+      return rpc('panel_registrar_acceso_archivo', { p_id: empresa + ' ' + mes, p_tipo: 'zip', p_accion: 'Descargar documento' }).then(function () { return zip.generateAsync({ type: 'blob' }); }).then(function (blob) {
+        var url = URL.createObjectURL(blob), a = h('a', { href: url, download: 'Facturas_' + empresa + '_' + mes + '.zip' }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+        var partes = ['Exportadas ' + exportadas + ' de ' + facturas.length + ' facturas de ' + empresa + ' · ' + nombrePeriodo(mes) + '.'];
+        if (faltan.length) partes.push('Sin archivo: ' + faltan.map(function (x) { return x.id + ' (' + x.motivo + ')'; }).join(', ') + '. El ZIP lleva FALTAN.txt con la lista.');
+        if (cambiado) partes.push('Ojo: mientras se preparaba cambiaron las facturas de este mes. Vuelve a exportar para tenerlas todas.');
+        estado.className = 'mensaje ' + (faltan.length || cambiado ? 'aviso' : 'ok'); estado.textContent = partes.join(' ');
+      });
     });
-  }).catch(function (e) { estado.className = 'mensaje error'; estado.textContent = mensajeError(e); });
+  }).catch(function (e) { estado.className = 'mensaje error'; estado.textContent = 'No se ha exportado: ' + mensajeError(e); });
 }
 // Exportación: los originales que ya no están en la web se piden al ordenador y se espera a que lleguen
 function traerParaExportar(lista, meter, faltan, estado) {
@@ -4024,7 +4534,7 @@ function nombreDelDia(iso) {
 }
 function tabla(contenedor, columnas, filas, tituloFicha, nombre) {
   if (!filas.length) { contenedor.appendChild(h('div', { class: 'tarjeta vacio' }, 'No hay datos que mostrar.')); return; }
-  function clases(c) { return [c.num ? 'num' : '', c.largo ? 'largo' : ''].join(' ').trim(); }
+  function clases(c) { return [c.num ? 'num' : '', c.largo ? 'largo' : '', c.abrir ? 'col-abrir' : ''].join(' ').trim(); }
   // (23-nov-2026, accesibilidad) Roles escritos a mano (table, row, cell...): en pantallas de hasta 1100 px cada fila se
   // pinta como una tarjeta (display:block) y Safari/VoiceOver dejaba de ver la tabla; las cabeceras ya no se quitan
   // (antes display:none), solo se esconden a la vista.
@@ -4044,12 +4554,18 @@ function tabla(contenedor, columnas, filas, tituloFicha, nombre) {
     }
     var mini = f.mini ? cajaMiniatura(f.mini.hoja, f.mini.id, f.mini.huella) : null;      // la miniatura va delante, en la primera celda
     if (f.abrir) {
-      var abrirFila = function () { prepararCamino(tr); f.abrir(); };
+      // (2-dic-2026) abridorFicha: para que «Adelante» pueda volver a abrir esta ficha (solo en memoria)
+      var abrirFila = function () {
+        prepararCamino(tr);
+        abridorFicha = function () { if (tr.isConnected) prepararCamino(tr); else camino = null; f.abrir(); };
+        try { f.abrir(); } finally { abridorFicha = null; }
+      };
       tr._abrirFila = f.abrir; tr._porRevisar = !!f.porRevisar; tr._claveDoc = f.mini ? f.mini.hoja + '|' + f.mini.id : f.clave; tr.addEventListener('click', abrirFila);
       var celda = tr.cells[0], contenido = textoVisible(celda), titulo = f.tituloFicha || tituloFicha || 'elemento';
       // (23-nov-2026, accesibilidad) data-foco: al repintar, el foco vuelve a esta misma fila (por su ID, no por su posición)
       var clave = f.clave || (f.mini ? f.mini.hoja + '|' + f.mini.id : contenido);
       var boton = h('button', { type: 'button', class: 'abrir-fila', 'data-foco': 'fila-' + clave, 'aria-label': 'Abrir ' + titulo + (contenido ? ': ' + contenido : ''), onclick: function (e) { e.stopPropagation(); abrirFila(); } });
+      if (mini) boton.setAttribute('aria-keyshortcuts', 'V');      // (2-dic-2026, auditoría) la vista rápida, también para el lector de pantalla
       if (mini) boton.appendChild(mini);
       while (celda.firstChild) boton.appendChild(celda.firstChild);
       celda.appendChild(boton);
@@ -4113,6 +4629,8 @@ var AVISOS_CASILLA = [
   [/proveedor nuevo/, ['nif', 'nombre'], [], 'Proveedor nuevo: compruébalo antes de pagar'],
   [/datos bancarios|cuenta bancaria|pagar por transferencia/, ['nombre'], [], 'Confirma la cuenta bancaria del proveedor'],
   [/falta quien emite o recibe/, [], ['nombre', 'nif'], 'Falta quién lo hace o a quién va'],
+  // (4-dic-2026, referencia_adjunto.py) el adjunto del correo se llamaba como OTRA referencia que la leída en el papel
+  [/referencia de facturacion por comprobar/, [], ['referencia_facturacion'], 'En el papel se lee una referencia y el adjunto se llamaba como otra'],
   [/no se le ha facturado antes|recibida, no emitida/, ['tipo_factura'], [], '¿Emitida o recibida?'],
   // Repaso de lo ya procesado (repaso.py): mismos datos, dichos de otra forma
   [/las cuentas no cuadran/, ['base_imponible', 'cuota_iva', 'retencion_irpf', 'otros_importes', 'total'], [], 'Las cuentas no cuadran'],
@@ -4698,6 +5216,7 @@ function ficha(titulo, fila, contexto) {
   function actualizarPendientes() {
     pendientes = Object.keys(cambiosActuales()).length;
     indicador.textContent = pendientes ? pendientes + ' campo' + (pendientes === 1 ? ' modificado' : 's modificados') : editable ? 'Sin cambios pendientes' : 'Consulta de solo lectura';
+    pie.classList.toggle('con-cambios', pendientes > 0);
     if (guardar) guardar.disabled = !pendientes || guardandoFicha;
     if (hoja === 'facturas') {
       function n(c) { var v = entradas[c] ? entradas[c].value : base[c]; return Number(String(v === undefined || v === null ? '' : v).replace(',', '.')); }
@@ -4707,7 +5226,80 @@ function ficha(titulo, fila, contexto) {
     }
   }
   var marcas = casillasARevisarSeguro(hoja, fila), hayMarcas = Object.keys(marcas).some(function (c) { return conocidos.indexOf(c) >= 0; });
-  if (hayMarcas) formulario.appendChild(h('p', { class: 'aviso-revisar', role: 'note' }, 'En rojo, lo que hay que mirar. Debajo de cada casilla, por qué.'));
+  // (3-dic-2026, prototipo de diseño, como Rossum) Lo primero de la ficha es QUÉ hay que hacer: cada motivo una vez, con
+  // las casillas a las que afecta y un botón que lleva a cada una (abre su grupo si estaba plegado). Antes era una línea
+  // «En rojo, lo que hay que mirar» y había que buscar las casillas rojas por el formulario.
+  var irACasilla = {};
+  // (4-dic-2026, encargo de Codex: menos pasos al corregir) Arriba del todo, además de las casillas: los avisos que no
+  // tienen casilla (un repetido, una propuesta de pack...) y un acceso directo al comparador que ya hay más abajo en la
+  // ficha («Comparar con …»). Un Duplicado lo dice con su nombre: no es lo mismo que «Revisar».
+  var esDuplicado = hoja !== 'revision' && base.estado === 'Duplicado';
+  var avisosSinCasilla = (hoja === 'facturas' || hoja === 'albaranes') && ['Revisar', 'Duplicado'].indexOf(base.estado) >= 0
+    ? avisosDe(base.observaciones).filter(function (a) {
+        var t = sinTildes(a);
+        if (/^lectura dudosa/.test(t) || NOTAS_SIN_RIESGO.test(t)) return false;
+        var conCasilla = AVISOS_CASILLA.some(function (r) { return r[0].test(t) && (hoja === 'facturas' ? r[1] : r[2]).length; });
+        return !conCasilla && (MOTIVOS_REVISION.some(function (r) { return r[0].test(t); }) || /repetid|duplicad/.test(t));
+      }).slice(0, 4) : [];
+  if (hoja === 'albaranes' && texto(base.propuesta_pack).trim())
+    avisosSinCasilla.push('Propuesta del programa: va con ' + texto(base.propuesta_pack).replace(/: si es el mismo papel, pulsa «[^»]*»/, ''));
+  var queHacer = null, accesosComparar = h('p', { class: 'que-hacer-comparar', hidden: 'hidden' });
+  function tituloQueHacer(n) { return esDuplicado ? 'Está como Duplicado: no cuenta' : n > 1 ? 'Qué revisar (' + n + ')' : 'Qué revisar'; }
+  if (hayMarcas || avisosSinCasilla.length) {
+    var porMotivo = [], vistos = {};
+    conocidos.forEach(function (c) { (marcas[c] || []).forEach(function (m) {
+      if (!vistos[m]) { vistos[m] = { motivo: m, campos: [] }; porMotivo.push(vistos[m]); }
+      if (vistos[m].campos.indexOf(c) < 0) vistos[m].campos.push(c);
+    }); });
+    avisosSinCasilla.forEach(function (a) { porMotivo.push({ motivo: a, campos: [] }); });
+    queHacer = h('section', { class: 'aviso-revisar que-hacer' + (esDuplicado ? ' que-hacer-duplicado' : ''), role: 'note', 'aria-labelledby': 'tituloQueHacer' }, [
+      h('h3', { id: 'tituloQueHacer' }, tituloQueHacer(porMotivo.length)),
+      h('ul', { class: 'lista-que-hacer' }, porMotivo.map(function (x) {
+        return h('li', {}, [h('span', { class: 'que-hacer-motivo' }, x.motivo), x.campos.length ? h('span', { class: 'que-hacer-campos' }, x.campos.map(function (c) {
+          return h('button', { type: 'button', class: 'boton enlace ir-casilla', 'data-campo': c, onclick: function () { if (irACasilla[c]) irACasilla[c](); } }, 'Ir a «' + (ETIQUETAS[c] || c) + '»');
+        })) : null]);
+      })),
+      accesosComparar,
+      h('p', { class: 'que-hacer-pie' }, esDuplicado ? '«Recuperar» lo vuelve a contar; «Descartar» lo quita. Compáralo antes con el otro.'
+        : hayMarcas ? 'En rojo, las casillas afectadas; debajo de cada una, por qué.' : 'Los demás datos siguen más abajo.')]);
+    formulario.appendChild(queHacer);
+  } else if (hoja === 'revision' && texto(base.motivo).trim()) {
+    formulario.appendChild(queHacer = h('section', { class: 'que-hacer que-hacer-manual', role: 'note', 'aria-labelledby': 'tituloQueHacer' }, [
+      h('h3', { id: 'tituloQueHacer' }, 'Por qué está aquí'), h('p', { class: 'que-hacer-motivo' }, texto(base.motivo))]));
+  }
+  // El comparador está más abajo (pack, documentos relacionados) y algunos llegan después (se buscan en el servidor). Cada
+  // botón «Comparar» que aparece en la ficha tiene su gemelo arriba: hace lo mismo (pulsa el de abajo), no otra cosa.
+  function gemeloComparar(b) {
+    if (b._gemelo || b.closest('.que-hacer')) return;
+    b._gemelo = true;
+    if (!queHacer) {
+      queHacer = h('section', { class: 'que-hacer', role: 'note', 'aria-labelledby': 'tituloQueHacer' }, [h('h3', { id: 'tituloQueHacer' }, esDuplicado ? tituloQueHacer(0) : 'Comparar'), accesosComparar]);
+      formulario.insertBefore(queHacer, formulario.firstChild);
+    }
+    var etiqueta = b.getAttribute('aria-label') || b.textContent;
+    var gemelo = h('button', { type: 'button', class: 'boton ir-comparar' + (b.classList.contains('principal') ? ' principal' : ''), 'data-foco': 'ir-comparar', onclick: function () {
+      if (!b.isConnected || b.disabled) { gemelo.remove(); return; }
+      b.click();
+      if (comparacion && comparacion.foco === b) comparacion.foco = gemelo;      // al volver, el foco regresa a donde se pulsó (arriba)
+    } }, etiqueta);
+    accesosComparar.appendChild(gemelo); accesosComparar.hidden = false;
+  }
+  new MutationObserver(function () { formulario.querySelectorAll('.comparar-boton').forEach(gemeloComparar); }).observe(formulario, { childList: true, subtree: true });
+  // (3-dic-2026, segunda pasada del diseño, revisión de Codex) Revisión manual: «Tachar y enviar a la IA» y «Volver a
+  // leer» van juntos en el lado de los DATOS, debajo del motivo. Antes uno iba bajo el documento y el otro en el pie: en el
+  // móvil, con «Datos / Documento», el de tachar quedaba escondido. Los dos son botones normales (no el principal), con
+  // su explicación al lado, y no hacen nada justo después de abrir la ficha (recienAbierta) ni sin su paso de confirmación.
+  var accionesManuales = null, filaTachar = null, filaReleer = null;
+  if (hoja === 'revision' && editable) {
+    filaTachar = h('div', { class: 'accion-manual' }); filaReleer = h('div', { class: 'accion-manual' });
+    accionesManuales = h('section', { class: 'acciones-manuales', 'aria-labelledby': 'tituloAccionesManuales' },
+      [h('h3', { id: 'tituloAccionesManuales' }, 'Qué puedes hacer'), filaTachar, filaReleer]);
+    formulario.appendChild(accionesManuales);
+  }
+  // En el móvil, con motivos, los grupos que no tienen nada que mirar empiezan plegados (se despliegan al tocarlos)
+  var plegarGrupos = hayMarcas && window.matchMedia && window.matchMedia('(max-width:960px)').matches;
+  // En la revisión manual el motivo ya sale arriba («Por qué está aquí»): su casilla empieza plegada (no se repite)
+  var motivoArriba = hoja === 'revision' && !!texto(base.motivo).trim();
   function marcar(c, caja) {
     if (!marcas[c]) return caja;
     caja.classList.add('campo-revisar');
@@ -4743,7 +5335,18 @@ function ficha(titulo, fila, contexto) {
     seccion.appendChild(rejilla);
     if (grupo[0] === 'Importes') seccion.appendChild(resumen);
     if (grupo[0] === 'Cobro o pago') seccion.appendChild(h('p', { class: 'ayuda-campo' }, 'Puedes guardar juntos el estado, el importe y la fecha real del cobro o pago.'));
-    formulario.appendChild(seccion);
+    // (3-dic-2026) Cada grupo se puede plegar; el que tiene casillas en rojo siempre está abierto
+    var conMarca = grupo[1].some(function (c) { return !!marcas[c]; });
+    var plegable = h('details', { class: 'grupo-ficha' + (conMarca ? ' con-marca' : ''), open: (plegarGrupos && !conMarca) || motivoArriba ? null : 'open' }, [
+      h('summary', {}, [(i + 1) + '. ' + grupo[0], conMarca ? h('span', { class: 'pill aviso' }, 'Revisar') : null]), seccion]);
+    grupo[1].forEach(function (c) { irACasilla[c] = function () {
+      plegable.open = true;
+      var e = entradas[c] || plegable.querySelector('#motivo-' + c);
+      var caja = e && e.closest ? e.closest('.campo-ficha') : null;
+      if (caja) caja.scrollIntoView({ block: 'center' });
+      if (entradas[c]) entradas[c].focus(); else if (caja) { caja.setAttribute('tabindex', '-1'); caja.focus(); }
+    }; });
+    formulario.appendChild(plegable);
   });
   var clase = hoja === 'albaranes' && id ? seccionClase(empresa, id, fila, editable) : null; if (clase) formulario.appendChild(clase);
   if (hoja === 'albaranes' && id) formulario.appendChild(seccionPack(empresa, id, fila, editable));
@@ -4755,7 +5358,22 @@ function ficha(titulo, fila, contexto) {
   });
   formulario.appendChild(h('details', { class: 'datos-adicionales' }, [h('summary', {}, 'Otros datos del documento'), otros]));
   var historialFicha = historialDocumento(empresa, id); if (historialFicha) formulario.appendChild(historialFicha);
-  var zona = h('div', { class: 'zona-revision' }, [panelDocumento, h('section', { class: 'editor-documento' }, [
+  // (3-dic-2026, prototipo de diseño, como Rossum) En el ordenador, documento y datos van uno al lado del otro. En el
+  // móvil no caben: arriba hay dos botones, «Datos» y «Documento», y se ve uno u otro (empieza por los datos, que es
+  // donde está el motivo). Es solo la vista: lo escrito no se pierde al cambiar.
+  var btnVerDatos = h('button', { type: 'button', class: 'alternar-opcion', 'aria-pressed': 'true', 'data-foco': 'ver-datos', onclick: function () { verEnMovil('datos'); } }, 'Datos');
+  var btnVerDoc = h('button', { type: 'button', class: 'alternar-opcion', 'aria-pressed': 'false', 'data-foco': 'ver-documento', onclick: function () { verEnMovil('documento'); } }, 'Documento');
+  function verEnMovil(que) {
+    var caja = document.getElementById('caja'); if (!caja) return;
+    caja.classList.toggle('movil-ver-documento', que === 'documento'); caja.classList.toggle('movil-ver-datos', que !== 'documento');
+    btnVerDatos.setAttribute('aria-pressed', String(que !== 'documento')); btnVerDoc.setAttribute('aria-pressed', String(que === 'documento'));
+    anunciar(que === 'documento' ? 'Viendo el documento' : 'Viendo los datos');
+  }
+  // (3-dic-2026, segunda pasada) también en la revisión manual: sus acciones («Tachar y enviar a la IA», «Volver a leer»)
+  // ya están en el lado de los datos, así que no se esconden al ver los datos
+  var alternarEnMovil = true;
+  var alternar = alternarEnMovil ? h('div', { class: 'alternar-ficha', role: 'group', 'aria-label': 'Qué ver' }, [btnVerDatos, btnVerDoc]) : null;
+  var zona = h('div', { class: 'zona-revision' }, [alternar, panelDocumento, h('section', { class: 'editor-documento' }, [
     h('div', { class: 'resumen-ficha' }, [h('span', { class: 'pill marca' }, empresa === '_revision' ? 'Revisión' : empresa), estado]),
     h('p', { class: 'ayuda-campo' }, editable ? 'Edita directamente los campos. Al guardar se comprueban todos los cambios.' : 'Puedes consultar todos los datos y el documento. Tu rol no permite editarlos.'), formulario])]);
   var guardar = null, marcar = null, descartar = null;
@@ -4792,7 +5410,11 @@ function ficha(titulo, fila, contexto) {
   if (editable) {
     guardar = h('button', { type: 'button', class: 'boton principal', onclick: function () { guardarCambios(false); } }, 'Guardar cambios');
     // (26-nov-2026) recienAbierta(): un doble clic en la ficha anterior no da por revisada esta sin haberla mirado
-    marcar = h('button', { type: 'button', class: 'boton revisar', onclick: function () { if (recienAbierta()) return; guardarCambios(true); } }, 'Guardar y marcar revisado');
+    // (4-dic-2026, encargo de Codex) Dice lo que va a pasar: «Marcar revisado y siguiente» si después se abre el siguiente por
+    // revisar de la lista; si no, «Marcar revisado». Si hay cambios sin guardar, se guardan a la vez (como antes). «Guardar
+    // cambios» es aparte: guarda y se queda en esta ficha.
+    var conSiguiente = !!siguientePorRevisar();
+    marcar = h('button', { type: 'button', class: 'boton revisar', onclick: function () { if (recienAbierta()) return; guardarCambios(true); } }, conSiguiente ? 'Marcar revisado y siguiente' : 'Marcar revisado');
     descartar = h('button', { type: 'button', class: 'boton peligro', onclick: async function () {
       if (guardandoFicha || !await confirmar('¿Descartar ' + titulo.toLowerCase() + ' ' + id + quienEs() + '?\n\nDeja de contar. Queda apuntado en el historial y se puede recuperar. Los cambios sin guardar no se aplicarán.', { si: 'Descartar', peligro: true }) || guardandoFicha) return;
       ocupado(true); mensaje.textContent = 'Descartando documento…';
@@ -4803,7 +5425,7 @@ function ficha(titulo, fila, contexto) {
         cargar(!document.getElementById('modal').classList.contains('abierto')); })
         .catch(function (e) { mensaje.textContent = mensajeError(e); mensaje.className = 'mensaje-ficha fallo'; ocupado(false); });
     } }, 'Descartar');
-    // (2-dic-2026) En un documento Descartado o Duplicado, «Guardar y marcar revisado» en realidad lo RECUPERA (vuelve a
+    // (2-dic-2026) En un documento Descartado o Duplicado, «Marcar revisado» en realidad lo RECUPERA (vuelve a
     // contar como Procesado): ahora el botón lo dice, y «Descartar» no se enseña (ya lo está).
     if (hoja !== 'revision' && (base.estado === 'Descartado' || base.estado === 'Duplicado')) {
       marcar.textContent = 'Recuperar (vuelve a contar como procesado)';
@@ -4813,18 +5435,32 @@ function ficha(titulo, fila, contexto) {
     // Revisión manual: volver a leer el documento tal como llegó (sin tacharlo a mano)
     var releer = null;
     if (hoja === 'revision' && base.estado === 'Reintentar') {
-      pie.appendChild(h('p', { class: 'ayuda-campo aviso-tachado' }, 'Ya se ha pedido volver a leerlo. En uno o dos minutos saldrá de esta lista y aparecerá como factura, albarán o ticket (o volverá aquí si sigue sin poder leerse).'));
+      filaReleer.appendChild(h('p', { class: 'ayuda-campo aviso-tachado' }, 'Ya se ha pedido volver a leerlo. En uno o dos minutos saldrá de esta lista y aparecerá como factura, albarán o ticket (o volverá aquí si sigue sin poder leerse).'));
     } else if (hoja === 'revision') {
       // (25-nov-2026) Tabla de precios cuyo remitente Gmail no ha podido comprobar: solo entra si una persona la da por buena
       var esTabla = /^Tabla de precios (en un correo|de un remitente)/.test(texto(base.motivo));
-      releer = h('button', { type: 'button', class: 'boton' + (esTabla ? ' principal' : ''), title: esTabla ? 'La da por buena y usa sus precios' : 'El programa lo lee otra vez tal como llegó, con el mismo tachado automático', onclick: async function () {
-        if (guardandoFicha || !await confirmar(esTabla ? '¿Usar los precios de esta tabla?\n\nEl programa no ha podido comprobar quién la mandó. Mira arriba que el remitente, la fecha y los precios son los de vuestra gasolinera: con ellos se comprueban los repostajes. Queda apuntado quién la dio por buena.' : '¿Volver a leer este documento tal como llegó?\n\nÚsalo si crees que ahora el programa lo leerá bien (por ejemplo, tras una mejora o si falló por un corte). Tarda uno o dos minutos. Si lo que falta es tapar datos personales, usa «Tachar y enviar a la IA».', { si: esTabla ? 'Es correcta: usarla' : 'Volver a leer', focoEnNo: esTabla }) || guardandoFicha) return;
+      releer = h('button', { type: 'button', class: 'boton' + (esTabla ? ' principal' : ''), 'data-foco': 'releer', title: esTabla ? 'La da por buena y usa sus precios' : 'El programa lo lee otra vez tal como llegó, con el mismo tachado automático', onclick: async function () {
+        if (recienAbierta() || guardandoFicha || !await confirmar(esTabla ? '¿Usar los precios de esta tabla?\n\nEl programa no ha podido comprobar quién la mandó. Mira arriba que el remitente, la fecha y los precios son los de vuestra gasolinera: con ellos se comprueban los repostajes. Queda apuntado quién la dio por buena.' : '¿Volver a leer este documento tal como llegó?\n\nÚsalo si crees que ahora el programa lo leerá bien (por ejemplo, tras una mejora o si falló por un corte). Tarda uno o dos minutos. Si lo que falta es tapar datos personales, usa «Tachar y enviar a la IA».', { si: esTabla ? 'Es correcta: usarla' : 'Volver a leer', focoEnNo: esTabla }) || guardandoFicha) return;
         ocupado(true); releer.disabled = true; mensaje.className = 'mensaje-ficha'; mensaje.textContent = 'Pidiendo que se vuelva a leer…';
         rpc('panel_reintentar_revision', { p_rev: id }).then(function () { pendientes = 0; fichaSucia = null; guardandoFicha = false; cerrarModal(); avisoBreve(esTabla ? 'Tabla aceptada: sus precios entran en uno o dos minutos' : titulo + ' ' + id + ': se volverá a leer en uno o dos minutos'); cargar(true); })
           .catch(function (e) { mensaje.textContent = mensajeError(e); mensaje.className = 'mensaje-ficha fallo'; ocupado(false); releer.disabled = false; });
       } }, esTabla ? 'Es correcta: usar esta tabla' : 'Volver a leer');
+      filaReleer.appendChild(releer);
+      filaReleer.appendChild(h('span', { class: 'sub' }, esTabla ? 'Si el remitente, la fecha y los precios son los de vuestra gasolinera.' : 'El programa lo lee otra vez tal como llegó (tarda uno o dos minutos).'));
     }
-    pie.appendChild(h('div', { class: 'acciones-revision' }, (releer ? [releer] : []).concat([descartar, guardar, marcar])));
+    // (3-dic-2026, segunda pasada del diseño) Pie compacto: UNA acción principal según el estado y las otras dos al lado,
+    // más pequeñas. Pendiente de revisar (o Descartado/Duplicado: «Recuperar») -> «Marcar revisado (y siguiente)»; ya
+    // Procesado -> «Guardar cambios». En el móvil los botones dicen su nombre corto («Guardar», «Marcar revisado»), pero
+    // el lector de pantalla sigue oyendo el nombre entero (aria-label) y el texto del botón no cambia. Las preguntas de
+    // antes de descartar y de cambios sin guardar son las mismas.
+    var principal = base.estado === 'Procesado' && hoja !== 'revision' ? guardar : marcar;
+    principal.classList.add('accion-principal');
+    function nombreCorto(b, corto) { b.setAttribute('aria-label', b.textContent); b.setAttribute('data-corto', corto); }
+    nombreCorto(marcar, /^Recuperar/.test(marcar.textContent) ? 'Recuperar' : conSiguiente ? 'Revisado y siguiente' : 'Marcar revisado');
+    if (conSiguiente && !/^Recuperar/.test(marcar.textContent)) marcar.setAttribute('data-minimo', 'Revisado →');      // pantallas de 320 px
+    if (principal !== guardar) nombreCorto(guardar, 'Guardar');
+    pie.classList.add('pie-compacto');
+    pie.appendChild(h('div', { class: 'acciones-revision' }, [descartar, guardar, marcar]));
     formulario.addEventListener('submit', function (e) { e.preventDefault(); guardarCambios(false); });
   }
   // «Ampliar formulario» y «Ver documento en grande» se excluyen: antes, pulsando los dos, la ficha se quedaba en
@@ -4837,7 +5473,7 @@ function ficha(titulo, fila, contexto) {
     ampliar.textContent = modo === 'datos' ? 'Ver documento y datos' : 'Ampliar formulario';
     caja.querySelectorAll('.boton-en-grande').forEach(function (b) { b.textContent = modo === 'documento' ? 'Volver a los datos' : 'Ver documento en grande'; });
   }
-  var ampliar = h('button', { type: 'button', class: 'boton', onclick: function () {
+  var ampliar = h('button', { type: 'button', class: 'boton ampliar-ficha', onclick: function () {
     modoFicha(document.getElementById('caja').classList.contains('modo-datos') ? '' : 'datos');
   } }, 'Ampliar formulario');
   // abrirFichaPorId abre primero «Cargando…» con abrirModal: el camino de vuelta se conserva hasta aquí
@@ -4846,6 +5482,7 @@ function ficha(titulo, fila, contexto) {
   abrirModal(tituloFicha(titulo, hoja, fila), h('div', { class: 'contenido-revision' }, [zona, pie]), ampliar);
   if (hoja && id) fichaActual = { titulo: titulo, empresa: empresa, hoja: hoja, id: id };
   document.getElementById('caja').classList.add('revision-amplia');
+  if (alternarEnMovil) document.getElementById('caja').classList.add('movil-ver-datos');
   fichaSucia = function () { return editable && pendientes > 0; }; actualizarPendientes();
   // Archivos del documento: original y copia tachada (en el almacén de Supabase)
   var numero = secuenciaFicha;
@@ -4879,11 +5516,12 @@ function ficha(titulo, fila, contexto) {
     [['Original', 'original', 'original'], ['Copia tachada', 'tachado', 'tachado']].forEach(function (x) { if (d[x[2]]) opcionesDocumento.appendChild(h('button', { class: 'boton', type: 'button', 'data-tipo': x[1], 'aria-pressed': 'false', onclick: function () { mostrar(x[1], d[x[2]]); } }, x[0])); });
     // Revisión manual: tacharlo a mano y enviarlo a la IA (PDF o foto)
     if (hoja === 'revision' && editable && d.original && ENVIADOS_TACHADO[id]) {
-      panelDocumento.appendChild(h('p', { class: 'ayuda-campo aviso-tachado' }, 'Ya se envió la copia tachada a la IA. En un minuto saldrá de esta lista y aparecerá como factura, albarán o ticket.'));
+      (filaTachar || panelDocumento).appendChild(h('p', { class: 'ayuda-campo aviso-tachado' }, 'Ya se envió la copia tachada a la IA. En un minuto saldrá de esta lista y aparecerá como factura, albarán o ticket.'));
     } else if (hoja === 'revision' && editable && d.original) {
       var tachable = /\.(pdf|jpe?g|png|webp|gif|bmp)$/i.test(d.original.nombre);
-      panelDocumento.appendChild(h('div', { class: 'aviso-tachado' }, [      // fuera de estadoArchivo: la vista previa lo vacía al cargar
-        h('button', { type: 'button', class: 'boton principal', disabled: tachable ? null : 'disabled', onclick: async function () {
+      (filaTachar || panelDocumento).appendChild(h('div', { class: 'aviso-tachado' }, [      // fuera de estadoArchivo: la vista previa lo vacía al cargar
+        h('button', { type: 'button', class: 'boton', 'data-foco': 'tachar', disabled: tachable ? null : 'disabled', onclick: async function () {
+          if (recienAbierta()) return;
           if (fichaSucia && fichaSucia() && !await confirmar('Hay cambios sin guardar en la ficha. ¿Seguir sin guardarlos?', { si: 'Seguir sin guardar', peligro: true })) return;
           fichaSucia = null;
           if (d.original.enWeb) { abrirTachado(id, d.original); return; }
@@ -4905,25 +5543,46 @@ function ficha(titulo, fila, contexto) {
 //  - El original sin tachar no sale de la revisión.
 // ---------------------------------------------------------------------
 var ENVIADOS_TACHADO = {};    // revisión -> cuándo se envió su copia tachada (mientras el servicio la lee)
-var PDFJS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
-var PDFJS_SRI = 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e';
-var PDFJS_WORKER_SRI = 'sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2';
+var TACHADOS_SIN_SUBIR = {};  // revisión -> copia ya registrada que no llegó a subirse (solo en la memoria de esta pestaña)
+// (2-dic-2026, auditoría) pdf.js 6.5.438, versión «legacy» (para navegadores algo antiguos), servido desde el PROPIO panel
+// (carpeta pdfjs/, copiada tal cual del paquete oficial pdfjs-dist de npm) en vez de cdnjs. Antes era la 3.11.174, con un
+// fallo de seguridad conocido (GHSA-wgrm-67xf-hhpq, arreglado en la 4.2.67). La librería y su «trabajador» se cargan
+// comprobando su huella (integrity). Sin WebAssembly (useWasm: false): la página no lo admite ('wasm-unsafe-eval' no está
+// en la lista), así que las imágenes JBIG2, CCITT y JPEG 2000 se leen con las versiones en JavaScript de pdfjs/wasm/.
+// Al cambiar de versión: copiar los archivos nuevos, cambiar PDFJS_VERSION y las dos huellas, y pasar
+// pruebas/panel_web/probar_pdfjs.py y probar_seguridad_web.py.
+var PDFJS_VERSION = '6.5.438';
+var PDFJS_SRI = 'sha384-8Nzt4NtLKsO5Ksqwrdc+JzLh0297H8590bi0lcBPKcMRxReio/DNZsRsiBMZydqe';
+var PDFJS_WORKER_SRI = 'sha384-h2OX4gf3I6e1sZFfB/7wpAKzqaygzUba1e7GWT5x1gZqWrNDRIrSERQHlEFPSfu+';
 var bibliotecaPdf;
 function prepararPdf() {
   if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions.workerSrc) return Promise.resolve(window.pdfjsLib);
   if (!bibliotecaPdf) bibliotecaPdf = new Promise(function (resolve, reject) {
+    function fallo() { bibliotecaPdf = null; reject(new Error('No se pudo cargar el lector de PDF. Recarga la página (Ctrl+F5) y vuelve a intentarlo.')); }
     var script = document.createElement('script');
-    script.src = PDFJS_URL + 'pdf.min.js'; script.integrity = PDFJS_SRI; script.crossOrigin = 'anonymous';
+    script.type = 'module'; script.src = 'pdfjs/pdf.min.mjs?v=' + PDFJS_VERSION; script.integrity = PDFJS_SRI; script.crossOrigin = 'anonymous';
     script.onload = function () {
-      // El "trabajador" de pdf.js se descarga comprobando su huella y se usa desde una copia local
-      fetch(PDFJS_URL + 'pdf.worker.min.js', { integrity: PDFJS_WORKER_SRI }).then(function (r) { if (!r.ok) throw new Error(); return r.blob(); })
-        .then(function (b) { window.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(b); resolve(window.pdfjsLib); })
-        .catch(function () { bibliotecaPdf = null; reject(new Error('No se pudo cargar el lector de PDF. Comprueba la conexión.')); });
+      if (!window.pdfjsLib) { script.remove(); fallo(); return; }
+      // El "trabajador" de pdf.js se descarga comprobando su huella y se usa desde una copia en memoria
+      fetch('pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION, { integrity: PDFJS_WORKER_SRI }).then(function (r) { if (!r.ok) throw new Error(); return r.arrayBuffer(); })
+        .then(function (b) { window.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([b], { type: 'text/javascript' })); resolve(window.pdfjsLib); })
+        .catch(fallo);
     };
-    script.onerror = function () { bibliotecaPdf = null; script.remove(); reject(new Error('No se pudo cargar el lector de PDF. Comprueba la conexión.')); };
+    script.onerror = function () { script.remove(); fallo(); };
     document.head.appendChild(script);
   });
   return bibliotecaPdf;
+}
+// Las opciones de siempre al abrir un PDF: sin «eval», sin WebAssembly (las imágenes especiales con pdfjs/wasm/*_nowasm_fallback.js;
+// la dirección tiene que ser completa porque el trabajador vive en una copia en memoria) y sin formularios XFA ni programas
+function opcionesPdf(datos) {
+  return { data: datos, isEvalSupported: false, useWasm: false, wasmUrl: new URL('pdfjs/wasm/', document.baseURI).href, enableXfa: false };
+}
+// Cerrar un PDF abierto y soltar su memoria (y la del trabajador). En pdf.js 6 el documento ya no tiene destroy(): se cierra
+// su «tarea de carga». Nunca falla (puede estar ya cerrado).
+function cerrarPdf(doc) {
+  try { var tarea = doc && (doc.loadingTask || doc), fin = tarea && tarea.destroy ? tarea.destroy() : null; if (fin && fin.catch) fin.catch(function () {}); }
+  catch (e) { /* ya estaba cerrado */ }
 }
 var ANCHO_TACHADO = 1600, MAX_PAGINAS_TACHADO = 15;
 function lienzo(ancho, alto) { var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(ancho)); c.height = Math.max(1, Math.round(alto)); return c; }
@@ -4932,16 +5591,18 @@ async function paginasComoImagen(url, nombre) {
   var datos = await fetch(url).then(function (r) { if (!r.ok) throw new Error('No se pudo descargar el documento'); return r.arrayBuffer(); });
   if (/\.pdf$/i.test(nombre)) {
     var pdfjs = await prepararPdf();
-    var doc = await pdfjs.getDocument({ data: new Uint8Array(datos), isEvalSupported: false }).promise;
-    if (doc.numPages > MAX_PAGINAS_TACHADO) throw new Error('El documento tiene ' + doc.numPages + ' páginas (máximo ' + MAX_PAGINAS_TACHADO + ').');
-    var paginas = [];
-    for (var i = 1; i <= doc.numPages; i++) {
-      var pg = await doc.getPage(i), v1 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: Math.min(3, ANCHO_TACHADO / v1.width) });
-      var c = lienzo(vp.width, vp.height), cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
-      await pg.render({ canvasContext: cx, viewport: vp }).promise;
-      paginas.push(c);
-    }
-    return paginas;
+    var doc = await pdfjs.getDocument(opcionesPdf(new Uint8Array(datos))).promise;
+    try {
+      if (doc.numPages > MAX_PAGINAS_TACHADO) throw new Error('El documento tiene ' + doc.numPages + ' páginas (máximo ' + MAX_PAGINAS_TACHADO + ').');
+      var paginas = [];
+      for (var i = 1; i <= doc.numPages; i++) {
+        var pg = await doc.getPage(i), v1 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: Math.min(3, ANCHO_TACHADO / v1.width) });
+        var c = lienzo(vp.width, vp.height), cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+        await pg.render({ canvasContext: cx, viewport: vp }).promise;
+        paginas.push(c);
+      }
+      return paginas;
+    } finally { cerrarPdf(doc); }                 // las páginas ya están dibujadas: el PDF no hace falta más
   }
   var img = await createImageBitmap(new Blob([datos]));
   var esc = Math.min(1, 2000 / img.width), c2 = lienzo(img.width * esc, img.height * esc), cx2 = c2.getContext('2d');
@@ -4974,8 +5635,9 @@ function abrirTachado(revId, archivo) {
   var estado = h('p', { class: 'vacio', role: 'status' }, 'Preparando el documento…');
   var zona = h('div', { class: 'tachado-paginas' }, estado);
   var contador = h('span', { class: 'tachado-contador' }, '0 recuadros');
-  var historia = [], paginas = [];
+  var historia = [], paginas = [], enviando = false;
   function deshacerUltimo() {
+    if (TACHADOS_SIN_SUBIR[revId]) return false;  // la copia ya registrada no cambia: se reintenta tal cual
     var i = historia.pop(); if (i === undefined) return false; paginas[i].recuadros.pop(); pintarPagina(paginas[i]); actualizar(); return true;
   }
   var deshacer = h('button', { type: 'button', class: 'boton', disabled: 'disabled', onclick: function () { deshacerUltimo(); } }, 'Deshacer el último');
@@ -4986,7 +5648,14 @@ function abrirTachado(revId, archivo) {
   function total() { return paginas.reduce(function (s, p) { return s + p.recuadros.length; }, 0); }
   function actualizar() {
     var n = total(); contador.textContent = n + (n === 1 ? ' recuadro' : ' recuadros');
+    if (TACHADOS_SIN_SUBIR[revId]) { deshacer.disabled = true; confirma.disabled = true; enviar.disabled = enviando; enviar.textContent = 'Reintentar el envío'; return; }
     deshacer.disabled = !historia.length; enviar.disabled = !confirma.checked || !paginas.length;
+  }
+  function ponerEstado(texto, clase) { mensaje.className = 'mensaje-ficha' + (clase ? ' ' + clase : ''); mensaje.textContent = texto; }
+  // Ya registrada, la copia no se puede cambiar (otra huella no se admite hasta pasados 15 minutos): se deja de poder tapar
+  function bloquearDibujo() {
+    paginas.forEach(function (p) { p.esquina = null; pintarPagina(p); });
+    zona.classList.add('bloqueada');
   }
   // Lo que se pinta en la pantalla (NO en la copia que se envía: esa sale solo de p.base y p.recuadros, ver enviarTachado).
   // (23-nov-2026, accesibilidad) además del recuadro a medio dibujar: la primera esquina ya puesta (una cruz) y, con el
@@ -5012,6 +5681,7 @@ function abrirTachado(revId, archivo) {
   // ancho y de alto, y el mismo margen alrededor). Devuelve si se ha añadido.
   function anadirRecuadro(p, i, c) {
     var m = Math.max(2, p.vista.width / 600);                       // un poco de margen alrededor
+    if (TACHADOS_SIN_SUBIR[revId]) return false;                    // ya registrada: no cambia
     if (!(c[2] > 6 && c[3] > 6)) return false;
     p.recuadros.push([c[0] - m, c[1] - m, c[2] + 2 * m, c[3] + 2 * m]); historia.push(i);
     return true;
@@ -5019,6 +5689,7 @@ function abrirTachado(revId, archivo) {
   // (23-nov-2026, accesibilidad) Dos toques o dos pulsaciones de Intro: la primera pone una esquina y la segunda la opuesta.
   // Antes solo se podía arrastrar, y quien no puede arrastrar (o usa solo el teclado) no podía tachar.
   function ponerEsquina(p, i, pt) {
+    if (TACHADOS_SIN_SUBIR[revId]) { anunciar('La copia ya está registrada y no se puede cambiar. Pulsa «Reintentar el envío».'); return; }
     paginas.forEach(function (o) { if (o !== p && o.esquina) { o.esquina = null; pintarPagina(o); } });   // una esquina a medias en otra página se olvida
     if (!p.esquina) { p.esquina = pt; pintarPagina(p); anunciar('Esquina 1 puesta en la página ' + (i + 1) + '. Ahora la esquina opuesta.'); return; }
     var c = caja(p.esquina, pt); p.esquina = null;
@@ -5064,30 +5735,67 @@ function abrirTachado(revId, archivo) {
       }
     });
   }
+  // (2-dic-2026, auditoría) Antes la ventana se cerraba y decía «enviada» en cuanto se REGISTRABA la huella, y la subida se
+  // hacía después, sin esperarla: si fallaba, la revisión quedaba marcada como «Enviado a la IA» sin que nada hubiera llegado,
+  // y la copia se perdía (otra copia distinta no se admite hasta pasados 15 minutos). Ahora va por pasos y solo dice
+  // «recibida» cuando la web ha guardado el archivo. La copia preparada se guarda SOLO en la memoria de esta pestaña
+  // (TACHADOS_SIN_SUBIR) para «Reintentar el envío» con el MISMO archivo y la misma huella (el servidor admite volver a
+  // registrar la misma huella). El nombre en la web lleva la huella: si un reintento encuentra que ya está, es que llegó.
   async function enviarTachado() {
+    if (enviando) return;                         // doble clic: un solo envío
+    var envio = TACHADOS_SIN_SUBIR[revId];
     var n = total();
-    if (!n && !await confirmar('No has tapado nada. ¿Seguro que este documento no tiene ningún dato personal?', { si: 'Enviar sin tapar nada', peligro: true })) return;
-    if (enviar.disabled) return;
-    enviar.disabled = true; deshacer.disabled = true; mensaje.className = 'mensaje-ficha'; mensaje.textContent = 'Preparando la copia tachada…';
+    if (!envio && !n && !await confirmar('No has tapado nada. ¿Seguro que este documento no tiene ningún dato personal?', { si: 'Enviar sin tapar nada', peligro: true })) return;
+    if (enviando || (!envio && enviar.disabled)) return;
+    enviando = true; guardandoFicha = true;       // mientras tanto la ventana no se cierra (se perdería el paso en marcha)
+    enviar.disabled = true; deshacer.disabled = true; confirma.disabled = true;
     try {
-      var salida = [];
-      for (var p of paginas) {
-        var c = lienzo(p.base.width, p.base.height), cx = c.getContext('2d');
-        cx.drawImage(p.base, 0, 0); cx.fillStyle = '#000'; p.recuadros.forEach(function (r) { cx.fillRect(r[0], r[1], r[2], r[3]); });   // el negro queda pintado en la imagen
-        var blob = await new Promise(function (ok) { c.toBlob(ok, 'image/jpeg', 0.88); });
-        salida.push({ ancho: c.width, alto: c.height, jpeg: new Uint8Array(await blob.arrayBuffer()) });
+      if (!envio) {
+        ponerEstado('Paso 1 de 3: preparando la copia tachada…');
+        var salida = [];
+        for (var p of paginas) {
+          var c = lienzo(p.base.width, p.base.height), cx = c.getContext('2d');
+          cx.drawImage(p.base, 0, 0); cx.fillStyle = '#000'; p.recuadros.forEach(function (r) { cx.fillRect(r[0], r[1], r[2], r[3]); });   // el negro queda pintado en la imagen
+          var blob = await new Promise(function (ok) { c.toBlob(ok, 'image/jpeg', 0.88); });
+          salida.push({ ancho: c.width, alto: c.height, jpeg: new Uint8Array(await blob.arrayBuffer()) });
+        }
+        var pdf = pdfDeJpegs(salida);
+        if (pdf.size > 15 * 1024 * 1024) throw new Error('La copia tachada pesa más de 15 MB.');
+        var fichero = new File([pdf], 'tachado_' + revId + '.pdf', { type: 'application/pdf' });
+        var huella = await huellaArchivo(fichero);
+        ponerEstado('Paso 2 de 3: registrando la copia…');
+        await rpc('panel_registrar_tachado_manual', { p_rev: revId, p_huella: huella, p_paginas: salida.length, p_recuadros: n });
+        envio = TACHADOS_SIN_SUBIR[revId] = { fichero: fichero, huella: huella, paginas: salida.length, recuadros: n };
+        bloquearDibujo();
+      } else {
+        // La misma copia otra vez: se vuelve a registrar su huella (no cambia nada si ya estaba) por si pasó mucho rato
+        ponerEstado('Paso 2 de 3: comprobando el registro de la copia…');
+        await rpc('panel_registrar_tachado_manual', { p_rev: revId, p_huella: envio.huella, p_paginas: envio.paginas, p_recuadros: envio.recuadros });
       }
-      var pdf = pdfDeJpegs(salida);
-      if (pdf.size > 15 * 1024 * 1024) throw new Error('La copia tachada pesa más de 15 MB.');
-      var fichero = new File([pdf], 'tachado_' + revId + '.pdf', { type: 'application/pdf' });
-      var huella = await huellaArchivo(fichero);
-      mensaje.textContent = 'Registrando la copia…';
-      await rpc('panel_registrar_tachado_manual', { p_rev: revId, p_huella: huella, p_paginas: salida.length, p_recuadros: n });
-      fichaSucia = null; cerrarModal(); avisoBreve('Copia tachada de ' + revId + ' enviada: el servicio la leerá en un minuto');
+      ponerEstado('Paso 3 de 3: subiendo la copia…');
+      var r = await conLimite(sb.storage.from('entrada').upload('tachado_' + revId + '_' + envio.huella.slice(0, 12) + '.pdf', envio.fichero,
+        { contentType: 'application/pdf', upsert: false }));
+      if (r.error && !/already exists|Duplicate|\b409\b/i.test(String(r.error.message || '') + ' ' + String(r.error.statusCode || ''))) throw r.error;
+      // Recibida: a partir de aquí lo sigue el servicio
+      delete TACHADOS_SIN_SUBIR[revId];
       ENVIADOS_TACHADO[revId] = Date.now();
-      subirArchivos([fichero]);                     // sin cambiar de pantalla: se sigue en Pendientes
+      var s = { nombre: envio.fichero.name, huella: envio.huella, texto: 'Subido. Esperando a que el servicio lo recoja…', clase: '' };
+      SUBIDAS.push(s); pintarSubidas(); seguirSubida(s);
+      guardandoFicha = false; enviando = false;
+      if (numero === secuenciaFicha) { fichaSucia = null; cerrarModal(); }
+      avisoBreve('Copia tachada de ' + revId + ' recibida en la web: el servicio la leerá en un minuto');
       if (S.vista === 'revision') pintar(); else irA('revision');
-    } catch (e) { mensaje.className = 'mensaje-ficha fallo'; mensaje.textContent = 'No se ha enviado: ' + mensajeError(e); enviar.disabled = !confirma.checked; deshacer.disabled = !historia.length; }
+    } catch (e) {
+      guardandoFicha = false; enviando = false;
+      if (TACHADOS_SIN_SUBIR[revId]) {
+        ponerEstado('La copia está preparada y registrada, pero no ha llegado a la web: ' + mensajeError(e) +
+          ' Pulsa «Reintentar el envío»: se manda la misma copia (no hace falta volver a tachar).', 'fallo');
+        enviar.textContent = 'Reintentar el envío'; enviar.disabled = false;
+      } else {
+        ponerEstado('No se ha enviado: ' + mensajeError(e), 'fallo');
+        confirma.disabled = false; enviar.disabled = !confirma.checked; deshacer.disabled = !historia.length;
+      }
+    }
   }
   var cuerpo = h('div', { class: 'contenido-tachado' }, [
     h('p', { class: 'ayuda-campo' }, 'Arrastra con el ratón o el dedo para tapar en negro los datos personales: DNI o NIE, nombres de conductores, ' +
@@ -5118,6 +5826,10 @@ function abrirTachado(revId, archivo) {
       zona.appendChild(h('figure', { class: 'tachado-pagina' }, [vista, h('figcaption', {}, 'Página ' + (i + 1) + ' de ' + lienzos.length)]));
     });
     actualizar();
+    if (TACHADOS_SIN_SUBIR[revId]) {
+      bloquearDibujo();
+      ponerEstado('Ya preparaste y registraste una copia tachada de este documento, pero no llegó a la web. «Reintentar el envío» manda esa misma copia (lo que ves aquí es el original, sin tapar).', 'aviso');
+    }
   }).catch(function (e) { if (numero === secuenciaFicha) { estado.textContent = 'No se puede abrir para tachar: ' + mensajeError(e); } });
 }
 
@@ -5262,20 +5974,28 @@ async function pasarDocumento(paso) {
   };
   S.pagina = S.datos.pagina + paso; cargar(true, true);
 }
-// (25-nov-2026, petición de la persona) Tras «Guardar y marcar revisado» o «Descartar» no se cierra: se pasa al siguiente
+// (25-nov-2026, petición de la persona) Tras «Marcar revisado (y siguiente)» o «Descartar» no se cierra: se pasa al siguiente
 // documento POR REVISAR de la lista, hasta que no queda ninguno. Si la ficha no se abrió desde una lista, se cierra como siempre.
-function trasRevisar(dicho) {
-  if (!camino || historialFichas.length || comparacion) { cerrarModal(); avisoBreve(dicho); return; }
+// (4-dic-2026) El cálculo de cuál es el siguiente va aparte: lo usa también el botón para decir «… y siguiente».
+// null = no se pasa a otro (la ficha se cierra o sale «todo revisado»); si no, { filas, siguiente }.
+function siguientePorRevisar() {
+  if (!camino || historialFichas.length || comparacion || !camino.filas[camino.i]) return null;
   var actual = camino.filas[camino.i], clave = actual._claveDoc;
   // se quita de la lista (en Por revisar un documento puede salir dos veces: se quitan las dos)
   var antes = camino.filas.slice(0, camino.i).filter(function (x) { return x._claveDoc !== clave; });
   var despues = camino.filas.slice(camino.i + 1).filter(function (x) { return x._claveDoc !== clave; });
   function pendiente(x) { return S.vista === 'revision' || x._porRevisar; }
-  var filas = antes.concat(despues), orden = despues.filter(pendiente).concat(antes.filter(pendiente));      // primero los de abajo y luego los que se saltaron
+  var orden = despues.filter(pendiente).concat(antes.filter(pendiente));      // primero los de abajo y luego los que se saltaron
+  if (!orden.length || (S.vista !== 'revision' && !actual._porRevisar)) return null;
+  return { filas: antes.concat(despues), siguiente: orden[0] };
+}
+function trasRevisar(dicho) {
+  if (!camino || historialFichas.length || comparacion) { cerrarModal(); avisoBreve(dicho); return; }
+  var actual = camino.filas[camino.i], sig = siguientePorRevisar();
   // En Facturas, Albaranes o Tickets: si lo corregido no estaba por revisar, o ya no queda otro en la lista, se cierra como siempre
-  if (S.vista !== 'revision' && (!actual._porRevisar || !orden.length)) { cerrarModal(); avisoBreve(dicho + (actual._porRevisar ? '. No queda nada más por revisar en esta lista' : '')); return; }
-  if (!orden.length) { todoRevisado(dicho); return; }
-  camino = { filas: filas, i: filas.indexOf(orden[0]) }; S.focoFlecha = 0;
+  if (!sig && S.vista !== 'revision') { cerrarModal(); avisoBreve(dicho + (actual && actual._porRevisar ? '. No queda nada más por revisar en esta lista' : '')); return; }
+  if (!sig) { todoRevisado(dicho); return; }
+  camino = { filas: sig.filas, i: sig.filas.indexOf(sig.siguiente) }; S.focoFlecha = 0;
   siguienteAbiertaEn = Date.now();
   avisoBreve(dicho); abrirDelCamino(camino.i);
 }
@@ -5333,7 +6053,10 @@ function abrirModal(titulo, contenido, extra, pestana) {
     focoAntesModal = document.activeElement;
     // (23-nov-2026, accesibilidad) por si la fila de origen se repinta mientras la ficha está abierta: su clave y la de la de al lado
     claveAntesModal = claveFoco(focoAntesModal); claveVecinaModal = claveFilaVecina(focoAntesModal);
+    // (2-dic-2026) la ficha apunta su entrada en el historial del navegador: «Atrás» la cierra (salvo si se está rehaciendo con «Adelante»)
+    if (!NAV.reabriendo) apuntarNav(true, { capa: true, reabrir: abridorFicha });
   }
+  abridorFicha = null;
   fichaSucia = null; guardandoFicha = false;
   var caja = document.getElementById('caja'); caja.textContent = ''; caja.className = 'caja';
   var cerrar = h('button', { class: 'boton cerrar-modal', onclick: cerrarModal }, 'Cerrar');
@@ -5360,11 +6083,13 @@ function cerrarModal() {
     return;
   }
   ++secuenciaFicha; fichaSucia = null; cerrarVisor(); soltarComparacion(); historialFichas = []; fichaActual = null; camino = null;
+  var estabaAbierta = document.getElementById('modal').classList.contains('abierto');
   document.getElementById('modal').classList.remove('abierto'); document.body.style.overflow = '';
+  if (estabaAbierta) quitarCapaNav();          // (2-dic-2026) cerrada con su botón: se quita su entrada del historial
   fondoInerte(false); tituloPagina();          // (23-nov-2026, accesibilidad) el fondo vuelve a funcionar y la pestaña dice otra vez la sección
   // (23-nov-2026, accesibilidad) El foco vuelve a donde estaba. Si esa fila ya no existe (se repintó mientras tanto), a la
   // misma fila repintada o a la de al lado; y se apunta la de al lado por si la fila desaparece al repintar (por ejemplo,
-  // tras «Guardar y marcar revisado» en Por revisar).
+  // tras «Marcar revisado y siguiente» en Por revisar).
   if (focoAntesModal && focoAntesModal.isConnected) { S.focoAlternativo = claveFilaVecina(focoAntesModal) || claveVecinaModal; focoAntesModal.focus(); }
   else if (!devolverFoco(claveAntesModal) && !devolverFoco(claveVecinaModal)) { if (claveAntesModal) enfocarTitulo(); }
   else S.focoAlternativo = claveFilaVecina(document.activeElement);
@@ -5410,17 +6135,41 @@ prepararSubidaGlobal();
 // ---------------------------------------------------------------------
 // Arranque: ¿hay sesión? → panel; si no → pantalla de entrada
 // ---------------------------------------------------------------------
+// (2-dic-2026, auditoría) Si comprobar la sesión tarda (sin conexión, el servidor de cuentas no contesta), la pantalla ya no
+// se queda en blanco o en «Cargando…» para siempre: a los ESPERA_ARRANQUE ms dice que está tardando y ofrece «Reintentar»;
+// si falla (o pasa el límite de 30 s), dice por qué. Reintentar es seguro: vuelve a empezar y lo que llegue tarde del
+// intento anterior se ignora (secuenciaArranque); no se borra la sesión ni se cierra nada.
+var ESPERA_ARRANQUE = 8000, secuenciaArranque = 0;
+function tarjetaArranque(titulo, texto, esFallo) {
+  var vista = document.getElementById('vista'); vista.textContent = '';
+  tituloPagina(titulo);
+  var reintentar = h('button', { type: 'button', class: 'boton principal', 'data-foco': 'reintentar-arranque', onclick: function () { arrancar(); } }, 'Reintentar');
+  vista.appendChild(h('div', { class: 'tarjeta aviso-total arranque' }, [h('h1', {}, titulo), h('p', { role: esFallo ? 'alert' : 'status' }, texto),
+    h('div', { class: 'en-linea' }, [reintentar, h('button', { type: 'button', class: 'boton', onclick: function () { ++secuenciaArranque; pantallaAcceso('entrar'); } }, 'Ir a la pantalla de entrada')])]));
+  if (esFallo) reintentar.focus();
+}
 function arrancar() {
   ++secuenciaCarga;
   S.denegado = false; S.vista = 'inicio'; S.rol = null;
-  var avisoPendiente = avisoEntradaPendiente();
-  sb.auth.getSession().then(function (r) {
-    if (!r.data || !r.data.session) { pantallaAcceso('entrar', avisoPendiente); return; }
+  var avisoPendiente = avisoEntradaPendiente(), mio = ++secuenciaArranque, vista = document.getElementById('vista');
+  vista.textContent = ''; vista.appendChild(h('div', { class: 'cargando', role: 'status' }, 'Comprobando la sesión…'));
+  var lento = setTimeout(function () {
+    if (mio === secuenciaArranque) tarjetaArranque('Está tardando', 'Comprobar la sesión está tardando más de lo normal. Puede ser la conexión. Puedes esperar o reintentar.', false);
+  }, ESPERA_ARRANQUE);
+  conLimite(sb.auth.getSession()).then(function (r) {
+    clearTimeout(lento);
+    if (mio !== secuenciaArranque) return;            // llegó tarde: ya se ha reintentado o se ha ido a la entrada
+    if (!r || !r.data || !r.data.session) { pantallaAcceso('entrar', avisoPendiente); return; }
     // SEGURIDAD (26-nov-2026): hay sesión guardada pero el panel lleva demasiado tiempo sin usarse: se cierra sin enseñar nada
     if (demasiadoSinUso()) { cerrarSesion('inactividad'); return; }
     document.getElementById('vista').textContent = ''; document.getElementById('vista').appendChild(h('div', { class: 'cargando' }, 'Cargando…'));
+    empezarNav();                                     // (2-dic-2026) Inicio es la primera entrada: «Atrás» desde aquí sale del panel
     rpc('panel_registrar_entrada').catch(function () {});   // queda en el Historial (una vez por sesión y día); si falla, el panel sigue
     cargar(true);
+  }).catch(function (e) {
+    clearTimeout(lento);
+    if (mio !== secuenciaArranque) return;
+    tarjetaArranque('No se ha podido comprobar la sesión', mensajeError(e) + ' Pulsa «Reintentar» cuando vuelva la conexión.', true);
   });
 }
 // Enlaces que llegan por correo: invitación (primera contraseña) o recuperación de contraseña
@@ -5520,10 +6269,18 @@ function vistaRapida(tr) {
   var filas = filasDelCamino(), i = filas.indexOf(tr), turno = 0;
   if (i < 0) { filas = [tr]; i = 0; }
   var img = h('img', { alt: '', hidden: 'hidden' }), titulo = h('p', { class: 'rapida-titulo', id: 'tituloRapida' }), nota = h('p', { class: 'sub', role: 'status' });
+  // (2-dic-2026, auditoría) Botones a la vista para el dedo y el tabulador (antes solo había teclas): anterior, siguiente,
+  // abrir la ficha y cerrar. Las teclas de siempre siguen valiendo.
+  var antes = h('button', { type: 'button', class: 'boton secundario', onclick: function () { capa._mover(-1); } }, '‹ Anterior');
+  var despues = h('button', { type: 'button', class: 'boton secundario', onclick: function () { capa._mover(1); } }, 'Siguiente ›');
+  var botonesRapida = h('div', { class: 'acciones rapida-botones' }, [antes, despues,
+    h('button', { type: 'button', class: 'boton', onclick: function () { capa._abrir(); } }, 'Abrir la ficha'),
+    h('button', { type: 'button', class: 'boton secundario rapida-cerrar', onclick: function () { cerrarVistaRapida(); } }, 'Cerrar')]);
   var capa = h('div', { id: 'vistaRapida', class: 'capa-rapida', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tituloRapida', tabindex: '-1' },
-    h('div', { class: 'rapida-caja' }, [titulo, img, nota, h('p', { class: 'sub rapida-teclas' }, '↑ ↓ otro documento · Intro: abrir su ficha · Esc o barra espaciadora: cerrar')]));
+    h('div', { class: 'rapida-caja' }, [titulo, img, nota, botonesRapida, h('p', { class: 'sub rapida-teclas' }, '↑ ↓ otro documento · Intro: abrir su ficha · Esc o barra espaciadora: cerrar')]));
   function mostrar(k) {
     i = k; var f = filas[i], boton = f.querySelector('.abrir-fila'), caja = f.querySelector('.mini'), mio = ++turno;
+    antes.disabled = i === 0; despues.disabled = i === filas.length - 1;
     titulo.textContent = (boton ? boton.getAttribute('aria-label') || '' : '').replace(/^Abrir /, '') + '  (' + (i + 1) + ' de ' + filas.length + ')';
     img.alt = 'Vista previa de la copia tachada de ' + titulo.textContent;
     img.hidden = true; img.classList.remove('pequena'); nota.textContent = 'Abriendo…';
@@ -5543,7 +6300,7 @@ function vistaRapida(tr) {
   capa._mover = function (paso) { if (filas[i + paso]) mostrar(i + paso); };
   capa._abrir = function () { var f = filas[i], b = f.querySelector('.abrir-fila'); cerrarVistaRapida(); if (b) b.click(); };
   capa._antes = document.activeElement;
-  capa.addEventListener('click', cerrarVistaRapida);
+  capa.addEventListener('click', function (e) { if (!(e.target.closest && e.target.closest('button'))) cerrarVistaRapida(); });   // tocar fuera o la imagen: cierra
   capaRapida = capa; document.body.appendChild(capa); capa.focus(); mostrar(i);
 }
 function cerrarBuscador() {
@@ -5557,15 +6314,24 @@ var COLUMNAS_BUSCADOR = {
   tickets: ['id_doc', 'comercio', 'numero', 'matricula', 'concepto']
 };
 var POR_TIPO_BUSCADOR = 8;                  // como mucho, estos de cada tipo (los más recientes)
+// (2-dic-2026, auditoría) Solo las columnas que hacen falta para nombrar cada resultado (antes se pedían todas: '*')
+var CAMPOS_BUSCADOR = {
+  albaranes: 'id_doc,empresa,estado,fecha,tipo_albaran,num_albaran,nombre,cliente,destino,origen,importe,clase',
+  facturas: 'id_doc,empresa,estado,fecha,tipo_factura,num_factura,nombre,total',
+  tickets: 'id_doc,empresa,estado,fecha,categoria,estacion,comercio,total,hash_sha256'
+};
+function hayBuscador() { return ['albaranes', 'facturas', 'tickets'].some(seccionVisible); }
 function abrirBuscador() {
   if (capaBuscador || !S.rol || S.denegado) return;
   cerrarVistaRapida(); esconderMiniGrande();
   var campo = h('input', { type: 'search', id: 'campoBuscador', maxlength: '100', autocomplete: 'off', 'aria-label': 'Buscar en todos los documentos',
-    placeholder: 'Número, referencia del viaje, cliente, empresa, matrícula…' });
+    placeholder: 'Número, referencia del viaje, cliente, proveedor, matrícula…' });
   var estado = h('p', { class: 'sub', role: 'status' }, 'Escribe al menos 2 letras o cifras.');
   var lista = h('ul', { class: 'lista-pack buscador-lista' });
   var capa = h('div', { id: 'buscadorGeneral', class: 'capa-rapida buscador', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tituloBuscador' },
-    h('div', { class: 'rapida-caja buscador-caja' }, [h('h2', { id: 'tituloBuscador' }, 'Buscar un documento'), campo, estado, lista,
+    h('div', { class: 'rapida-caja buscador-caja' }, [h('div', { class: 'buscador-cab' }, [h('h2', { id: 'tituloBuscador' }, 'Buscar un documento'),
+      // (2-dic-2026, auditoría) en el móvil no hay Esc: un botón para cerrar
+      h('button', { type: 'button', class: 'boton secundario buscador-cerrar', onclick: function () { cerrarBuscador(); } }, 'Cerrar')]), campo, estado, lista,
       h('p', { class: 'sub rapida-teclas' }, '↑ ↓ para moverte · Intro para abrir · Esc para cerrar')]));
   var turno = 0, temporizador = null;
   function buscar() {
@@ -5573,23 +6339,40 @@ function abrirBuscador() {
     lista.textContent = '';
     if (b.length < 2) { estado.textContent = 'Escribe al menos 2 letras o cifras.'; return; }
     estado.textContent = 'Buscando…';
+    // (2-dic-2026, auditoría) Antes, si una búsqueda fallaba (sin conexión, el servidor no contestaba) se contaba como «nada
+    // encontrado». Ahora se distingue: fallo total (se dice y se puede reintentar), resultados PARCIALES (se dice en qué no se
+    // ha podido buscar) y cero coincidencias de verdad.
     function en(tabla) {
-      if (!seccionVisible(tabla)) return Promise.resolve([]);
-      return consulta(sb.from(tabla).select('*').or(COLUMNAS_BUSCADOR[tabla].map(function (c) { return c + '.ilike.%' + b + '%'; }).join(','))
-        .order('fecha', { ascending: false, nullsFirst: false }).limit(POR_TIPO_BUSCADOR + 4)).then(function (r) {
-        return (r.data || []).filter(VIVO).slice(0, POR_TIPO_BUSCADOR).map(function (f) { return { hoja: tabla, fila: f }; });
-      }, function () { return []; });
+      if (!seccionVisible(tabla)) return Promise.resolve({ tabla: tabla, filas: [], fuera: true });
+      return conLimite(consulta(sb.from(tabla).select(CAMPOS_BUSCADOR[tabla]).or(COLUMNAS_BUSCADOR[tabla].map(function (c) { return c + '.ilike.%' + b + '%'; }).join(','))
+        .order('fecha', { ascending: false, nullsFirst: false }).limit(POR_TIPO_BUSCADOR + 4))).then(function (r) {
+        return { tabla: tabla, filas: (r.data || []).filter(VIVO).slice(0, POR_TIPO_BUSCADOR).map(function (f) { return { hoja: tabla, fila: f }; }) };
+      }, function (e) { return { tabla: tabla, filas: [], error: e }; });
+    }
+    function botonReintentar() {
+      return h('li', {}, h('button', { type: 'button', class: 'boton secundario buscador-reintentar', onclick: function () { campo.focus(); buscar(); } }, 'Reintentar la búsqueda'));
     }
     Promise.all([en('albaranes'), en('facturas'), en('tickets')]).then(function (rs) {
       if (mio !== turno || capaBuscador !== capa) return;
-      var todos = rs[0].concat(rs[1], rs[2]), lleno = rs.some(function (x) { return x.length >= POR_TIPO_BUSCADOR; });
-      estado.textContent = !todos.length ? 'No se ha encontrado nada con «' + b + '».'
-        : todos.length + (todos.length === 1 ? ' documento' : ' documentos') + (lleno ? ' (los más recientes de cada tipo; escribe más para afinar)' : '');
+      var mirados = rs.filter(function (x) { return !x.fuera; }), fallidos = mirados.filter(function (x) { return x.error; });
+      var todos = [].concat.apply([], rs.map(function (x) { return x.filas; })), lleno = rs.some(function (x) { return x.filas.length >= POR_TIPO_BUSCADOR; });
+      estado.classList.toggle('aviso-buscador', fallidos.length > 0);
+      if (fallidos.length && fallidos.length === mirados.length) {
+        estado.textContent = 'No se ha podido buscar. ' + mensajeError(fallidos[0].error);
+        lista.appendChild(botonReintentar());
+        return;
+      }
+      var parcial = !fallidos.length ? '' : ' No se ha podido buscar en ' + fallidos.map(function (x) { return x.tabla; }).join(' ni en ') + ': puede faltar algo.';
+      estado.textContent = (!todos.length ? 'No se ha encontrado nada con «' + b + '».'
+        : todos.length + (todos.length === 1 ? ' documento' : ' documentos') + (lleno ? ' (los más recientes de cada tipo; escribe más para afinar)' : '')) + parcial;
       todos.forEach(function (x) {
+        // (2-dic-2026, auditoría) con la empresa del grupo: dos documentos con el mismo nombre se distinguen de un vistazo
         lista.appendChild(h('li', {}, h('button', { type: 'button', class: 'boton enlace enlace-doc buscador-resultado', onclick: function () {
           cerrarBuscador(); abrirDocumento(x.fila.id_doc, x.hoja, x.fila.empresa);
-        } }, [cajaMiniatura(x.hoja, x.fila.id_doc, x.hoja === 'tickets' ? x.fila.hash_sha256 : null), etiquetaDocumento(x.hoja, x.fila, x.fila.id_doc)])));
+        } }, [cajaMiniatura(x.hoja, x.fila.id_doc, x.hoja === 'tickets' ? x.fila.hash_sha256 : null), etiquetaDocumento(x.hoja, x.fila, x.fila.id_doc),
+          x.fila.empresa ? h('span', { class: 'empresa-resultado' }, texto(x.fila.empresa)) : null])));
       });
+      if (fallidos.length) lista.appendChild(botonReintentar());
       ponerMiniaturas(lista);
     });
   }
@@ -5601,7 +6384,7 @@ function abrirBuscador() {
     else if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? botones[i - 1] : campo).focus(); }
     else if (e.key === 'Enter' && document.activeElement === campo) { e.preventDefault(); if (botones[0]) botones[0].click(); }
     else if (e.key === 'Tab') {                                   // el foco no se sale de la ventana del buscador
-      var el = [campo].concat(botones), primero = el[0], ultimo = el[el.length - 1];
+      var el = [].slice.call(capa.querySelectorAll('button, input')), primero = el[0], ultimo = el[el.length - 1];
       if (e.shiftKey && document.activeElement === primero) { e.preventDefault(); ultimo.focus(); } else if (!e.shiftKey && document.activeElement === ultimo) { e.preventDefault(); primero.focus(); }
     }
   });
@@ -5610,12 +6393,17 @@ function abrirBuscador() {
 }
 document.addEventListener('keydown', function (e) {
   if (capaRapida) {
-    var hecho = true;
-    if (e.key === 'Escape' || e.key === ' ') cerrarVistaRapida();
+    var hecho = true, enBoton = e.target && e.target.closest && e.target.closest('#vistaRapida button');
+    if (e.key === 'Tab') {
+      var bs = [].slice.call(capaRapida.querySelectorAll('button:not([disabled])')), k = bs.indexOf(document.activeElement);
+      if (bs.length) (e.shiftKey ? bs[k <= 0 ? bs.length - 1 : k - 1] : bs[(k + 1) % bs.length]).focus();
+    }
+    else if (enBoton && (e.key === 'Enter' || e.key === ' ')) hecho = false;
+    else if (e.key === 'Escape' || e.key === ' ') cerrarVistaRapida();
     else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') capaRapida._mover(1);
     else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') capaRapida._mover(-1);
     else if (e.key === 'Enter') capaRapida._abrir();
-    else if (e.key !== 'Tab') hecho = false;
+    else hecho = false;
     if (hecho) { e.preventDefault(); e.stopPropagation(); }
     return;
   }
@@ -5636,6 +6424,17 @@ document.addEventListener('keydown', function (e) {
   }
 }, true);
 (function () { var b = document.getElementById('btnBuscar'); if (b) b.addEventListener('click', abrirBuscador); })();
+(function () { var b = document.getElementById('btnPlegar'); if (b) b.addEventListener('click', alternarMenu); })();   // (3-dic-2026) plegar el menú lateral
+// (2-dic-2026, auditoría) En el móvil no hay ratón encima ni barra espaciadora: tocar la MINIATURA de una fila (si tiene
+// imagen) abre la vista rápida de la copia tachada; tocar el resto de la fila abre la ficha, como siempre.
+var ultimoToque = 0;
+document.addEventListener('pointerdown', function (e) { if (e.pointerType === 'touch' || e.pointerType === 'pen') ultimoToque = Date.now(); }, true);
+document.addEventListener('click', function (e) {
+  if (Date.now() - ultimoToque > 1500 || !e.target || !e.target.closest) return;
+  var mini = e.target.closest('tr.abrible .abrir-fila .mini'), tr = mini && mini.closest('tr.abrible');
+  if (!tr || !mini.querySelector('img') || capaRapida || document.getElementById('modal').classList.contains('abierto')) return;
+  e.preventDefault(); e.stopPropagation(); vistaRapida(tr);
+}, true);
 
 // =====================================================================
 // EL PDF DEL VIAJE (30-nov-2026, petición de la persona). Hasta ahora, por cada viaje, alguien juntaba los papeles, les
@@ -5712,8 +6511,8 @@ function pdfDeHojas(hojas) {
 async function dibujosDelArchivo(datos, nombre, quedan, conCadaHoja) {
   var giro = 0; try { giro = (Number(localStorage.getItem(claveDelGiro(nombre))) || 0) % 360; } catch (e) { giro = 0; }
   if (/\.pdf$/i.test(nombre)) {
-    // (isEvalSupported: false es obligatorio en cada apertura: pdf.js 3.11 tiene un fallo conocido que solo eso tapa)
-    var pdfjs = await prepararPdf(), doc = await pdfjs.getDocument({ data: new Uint8Array(await datos.arrayBuffer()), isEvalSupported: false }).promise;
+    // (siempre con opcionesPdf: sin «eval», sin WebAssembly y sin XFA, como en el visor)
+    var pdfjs = await prepararPdf(), doc = await pdfjs.getDocument(opcionesPdf(new Uint8Array(await datos.arrayBuffer()))).promise;
     try {
       if (doc.numPages > quedan) throw new Error('tiene ' + doc.numPages + ' páginas y el PDF del viaje admite ' + HOJAS_MAXIMAS_VIAJE + ' hojas en total');
       for (var n = 1; n <= doc.numPages; n++) {
@@ -5727,7 +6526,7 @@ async function dibujosDelArchivo(datos, nombre, quedan, conCadaHoja) {
         if (pagina.cleanup) pagina.cleanup();
       }
       return doc.numPages;
-    } finally { try { doc.destroy(); } catch (e) { /* ya cerrado */ } }
+    } finally { cerrarPdf(doc); }
   }
   if (!/\.(jpe?g|png|webp|gif|bmp)$/i.test(nombre)) throw new Error('no es un PDF ni una foto');
   if (quedan < 1) throw new Error('el PDF del viaje admite ' + HOJAS_MAXIMAS_VIAJE + ' hojas en total');
@@ -5780,3 +6579,28 @@ function botonPdfDelViaje(empresa, papeles) {
   } }, 'Descargar el PDF del viaje');
   return h('p', { class: 'pdf-del-viaje' }, [boton, ' ', estado]);
 }
+
+// (3-dic-2026, segunda pasada del diseño) Con el teclado del móvil abierto, el campo en el que se escribe no se queda
+// tapado por el pie de la ficha ni por «Datos / Documento»: si queda fuera, la ficha se desplaza lo justo. (Chrome encoge
+// la página al abrir el teclado: viewport «interactive-widget=resizes-content»; Safari ya sube el campo por su cuenta.)
+function campoALaVista(el) {
+  var caja = document.getElementById('caja');
+  if (!el || !caja || !caja.contains(el) || !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+  if (!window.matchMedia || !window.matchMedia('(max-width:960px), (max-height:560px)').matches) return;
+  var pie = caja.querySelector('.pie-revision'), alt = caja.querySelector('.alternar-ficha');
+  var alto = window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
+  var arriba = Math.max(caja.getBoundingClientRect().top, alt && alt.offsetParent ? alt.getBoundingClientRect().bottom : 0) + 8;
+  var abajo = Math.min(alto, pie && pie.offsetParent ? pie.getBoundingClientRect().top : alto) - 8;
+  var etiqueta = el.closest('label') || el, r = etiqueta.getBoundingClientRect(), c = el.getBoundingClientRect();
+  if (c.bottom > abajo) caja.scrollTop += c.bottom - abajo;
+  else if (r.top < arriba) caja.scrollTop -= Math.min(arriba - r.top, abajo - c.bottom);
+}
+document.addEventListener('focusin', function (e) {
+  if (!document.getElementById('modal').classList.contains('abierto')) return;
+  var el = e.target; setTimeout(function () { campoALaVista(el); }, 60); setTimeout(function () { if (document.activeElement === el) campoALaVista(el); }, 400);
+});
+(function () {
+  function reajustar() { var a = document.activeElement; if (a && document.getElementById('modal').classList.contains('abierto')) campoALaVista(a); }
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', reajustar);
+  window.addEventListener('resize', reajustar);
+})();

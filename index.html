@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>MCD · Gestión documental</title>
 <meta name="robots" content="noindex">
 <!-- SEGURIDAD (26-nov-2026): al salir hacia otra web no se dice de dónde se viene -->
@@ -13,7 +13,7 @@
      no lo ejecutaría ni le dejaría mandar los datos a otro sitio.
      Si cambias la versión de una librería (aquí o en app.js), cambia también su carpeta en esta lista.
      Si Supabase se usa con dominio propio, añádelo en img-src y connect-src. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/ https://cdn.jsdelivr.net/npm/exceljs@4.4.0/ https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/ https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.supabase.co; font-src 'self' data: blob:; connect-src 'self' data: blob: https://*.supabase.co wss://*.supabase.co https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/; worker-src blob:; child-src blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/ https://cdn.jsdelivr.net/npm/exceljs@4.4.0/ https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.supabase.co; font-src 'self' data: blob:; connect-src 'self' data: blob: https://*.supabase.co wss://*.supabase.co; worker-src blob:; child-src blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="icon" type="image/svg+xml" href="icono.svg">
 <meta name="theme-color" content="#14171C">
 <link rel="preload" href="fuentes/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
@@ -143,6 +143,8 @@
   .cab-vista h1::before { content:""; display:block; width:88px; height:6px; margin-bottom:var(--e2);
     background:repeating-linear-gradient(90deg, var(--acento) 0 24px, transparent 24px 32px); }
   .cab-vista .sub { font-size:var(--t-m); margin-top:var(--e15); }
+  /* (2-dic-2026, incidencia del móvil) «← Volver» encima del título de cada sección: hace lo mismo que «Atrás» */
+  .cab-vista .volver-seccion { display:inline-flex; align-items:center; min-height:44px; margin-bottom:var(--e2); padding:0 var(--e2); }
 
   /* ---------- Piezas comunes ---------- */
   .tarjeta { background:var(--panel); border:1px solid var(--borde); border-radius:var(--radio); padding:var(--e3); box-shadow:var(--sombra); min-width:0; }
@@ -177,9 +179,11 @@
   .vacio { padding:var(--e4); text-align:center; color:var(--suave); }
   .cargando { color:var(--suave); padding:var(--e5); text-align:center; }
   .mensaje { padding:var(--e15) var(--e2); border-radius:var(--radio-s); font-size:var(--t-s); margin-top:var(--e15); } .mensaje:empty { display:none; }
-  .mensaje.error { background:var(--error-f); color:var(--error); } .mensaje.ok { background:var(--ok-f); color:var(--ok); }
+  .mensaje.error { background:var(--error-f); color:var(--error); } .mensaje.ok { background:var(--ok-f); color:var(--ok); } .mensaje.aviso { background:var(--aviso-f); color:var(--aviso); }
   .mensaje-ficha { font-size:var(--t-s); overflow-wrap:anywhere; } .mensaje-ficha:empty { display:none; }
   .mensaje-ficha.exito { color:var(--ok); } .mensaje-ficha.fallo { color:var(--error); }
+  .mensaje-ficha.aviso { color:var(--aviso); }
+  .tachado-paginas.bloqueada .tachado-lienzo { cursor:not-allowed; opacity:.8; }
   .formulario-usuario { display:grid; grid-template-columns:2fr 1.5fr 1fr; gap:var(--e15); align-items:end; margin-top:var(--e2); }
   .formulario-usuario > label:not(.casilla) { display:grid; gap:var(--e05); font-size:var(--t-s); font-weight:600; color:var(--suave); }
   .formulario-usuario input:not([type=checkbox]), .formulario-usuario select { width:100%; }
@@ -294,6 +298,19 @@
   .buscador-caja { width:min(92vw, 640px); } .buscador-caja h2 { margin:0; font-size:var(--t-l); } .buscador-caja input { width:100%; }
   .buscador-lista { margin:0; max-height:52vh; overflow:auto; } .buscador-lista li { display:block; } .buscador-resultado { display:flex; align-items:center; justify-content:flex-start; width:100%; text-align:left; padding:6px; border-radius:var(--radio-s); } .buscador-resultado .nombre-doc { flex:1; min-width:0; text-align:left; }
   .buscador-resultado:hover, .buscador-resultado:focus { background:var(--marca-suave); }
+  /* (2-dic-2026, auditoría) empresa de cada resultado, botón «Cerrar» y aviso de fallo; en el móvil se llega desde «Más» */
+  .buscador-cab { display:flex; align-items:center; justify-content:space-between; gap:var(--e1); }
+  .buscador-resultado .empresa-resultado { flex:none; margin-left:var(--e1); font-size:var(--t-xs); color:var(--suave); white-space:nowrap; }
+  .aviso-buscador { color:var(--aviso); font-weight:600; }
+
+  @media (max-width:560px) {
+    .capa-rapida.buscador { padding:var(--e1); padding-top:var(--e1); }
+    .buscador-caja { width:100%; max-height:calc(100vh - 2 * var(--e1)); }
+    .buscador-caja input { font-size:16px; min-height:44px; }     /* 16 px: el móvil no amplía la página al escribir */
+    .buscador-lista { max-height:none; flex:1; }
+    .buscador-resultado { min-height:44px; flex-wrap:wrap; }
+    .buscador-resultado .empresa-resultado { margin-left:auto; }
+  }
   .comparar-juntos { display:inline-flex; align-items:center; gap:var(--e1); font-size:var(--t-s); color:var(--suave); margin:var(--e1) 0; cursor:pointer; }
   /* (30-nov-2026) La barra de acciones de «Por revisar» se queda a la vista al bajar por la lista */
   .barra.lote { position:sticky; top:var(--e1); z-index:6; box-shadow:var(--sombra); }
@@ -361,12 +378,14 @@
   .lote-estado { color:var(--suave); font-size:var(--t-s); }
   .campo-lote { display:inline-flex; flex-wrap:wrap; align-items:center; gap:var(--e1); font-size:var(--t-s); color:var(--suave); } .campo-lote select { min-height:40px; }
   .ademas-pack { color:var(--suave); }
-  .tarjeta.empresas-nuevas, .grupos-pack { margin-bottom:var(--e2); } .tarjeta.empresas-nuevas .boton { margin-top:var(--e15); }
+  .tarjeta.empresas-nuevas, .tarjeta.proveedores-confirmar, .grupos-pack { margin-bottom:var(--e2); } .tarjeta.empresas-nuevas .boton, .tarjeta.proveedores-confirmar .boton { margin-top:var(--e15); }
   .tarjeta.grupo-pack { margin-top:var(--e15); } .tarjeta.grupo-pack .barra { margin:var(--e15) 0 0; }
   .lista-lote { list-style:none; margin:var(--e15) 0; padding:0; display:grid; gap:var(--e1); }
   .lista-lote > li { overflow-wrap:anywhere; } .lista-lote ul { margin:var(--e05) 0 0 34px; padding:0; list-style:none; display:grid; gap:var(--e05); font-size:var(--t-s); }
   .lista-lote input[type=checkbox] { width:24px; height:24px; margin:0 var(--e1) 0 0; vertical-align:middle; accent-color:var(--marca); }
   .empresa-nueva { cursor:pointer; } .nota-lote { color:var(--suave); font-size:var(--t-s); }
+  .lista-proveedores > li.grupo-proveedor { padding-top:var(--e15); border-top:1px solid var(--borde); } .lista-proveedores > li.grupo-proveedor:first-child { border-top:0; padding-top:0; }
+  .cabecera-proveedor .pill { margin-left:var(--e1); } .nota-lote.aviso-cuenta { color:var(--aviso); font-weight:600; } .lista-proveedores .barra { margin-top:var(--e1); }
   .abrir-fila { color:var(--marca); background:none; border:0; padding:0; font:inherit; font-weight:700; text-align:left; cursor:pointer; font-variant-numeric:tabular-nums; }
   .abrir-fila:hover { text-decoration:underline; text-underline-offset:3px; }
   .paginacion { display:flex; gap:var(--e15); align-items:center; justify-content:center; margin-top:var(--e2); color:var(--suave); font-size:var(--t-s); }
@@ -423,6 +442,14 @@
   pre.visor-texto[tabindex]:focus-visible { outline:3px solid var(--acento); outline-offset:-3px; box-shadow:inset 0 0 0 6px var(--asfalto); }
   /* (23-nov-2026, accesibilidad) la página que se tacha a mano también se puede usar con el teclado: se ve cuando tiene el foco */
   .tachado-lienzo:focus-visible { outline:3px solid var(--acento); outline-offset:2px; box-shadow:0 0 0 5px var(--asfalto); }
+  /* (2-dic-2026, auditoría) página que no se ha podido pintar; texto del documento a petición; botones de la vista rápida */
+  .visor-fallo-pagina { margin:calc(-1 * var(--e1)) 0 0; padding:var(--e1) var(--e15); max-width:100%; border-radius:var(--radio-s); background:var(--aviso-f); color:var(--aviso); font-weight:600; }
+  .visor-fallo-pagina .boton { margin-left:var(--e1); }
+  .visor-texto { flex:none; max-height:40%; overflow:auto; padding:var(--e1) var(--e2); border-top:1px solid var(--borde); background:var(--panel); }
+  .visor-texto h3 { margin:var(--e1) 0 var(--e05); font-size:var(--t-s); }
+  .visor-texto-pagina { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--t-s); }
+  .rapida-botones { display:flex; flex-wrap:wrap; gap:var(--e1); justify-content:center; margin:0; }
+  .rapida-botones .boton { min-height:44px; }
   .visor-hojas { display:flex; flex-direction:column; align-items:center; gap:var(--e15); padding:var(--e15); width:max-content; min-width:100%; }
   .visor-hoja { display:block; flex:none; max-width:none; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.2); border:0; }
   .editor-documento { padding:var(--e2) var(--e3); overflow:auto; min-width:0; }
@@ -475,7 +502,7 @@
   .modo-datos .zona-revision { grid-template-columns:1fr; } .modo-datos .vista-documento { display:none; }
   .modo-documento .zona-revision { grid-template-columns:1fr; } .modo-documento .editor-documento { display:none; }
   .aviso-total { max-width:520px; margin:var(--e6) auto; }
-  .aviso-total h3 { font:700 var(--t-xl)/1.2 var(--letra-rotulo); text-transform:uppercase; margin-bottom:var(--e1); }
+  .aviso-total h1, .aviso-total h3 { font:700 var(--t-xl)/1.2 var(--letra-rotulo); text-transform:uppercase; margin-bottom:var(--e1); }
   .pregunta { position:fixed; inset:0; z-index:40; display:flex; align-items:center; justify-content:center; padding:var(--e2); background:rgba(10,14,20,.62); }
   .pregunta-caja { background:var(--panel); color:var(--texto); border-radius:var(--radio); box-shadow:var(--sombra-alta); width:min(460px,100%); max-height:90vh; overflow:auto; padding:var(--e3); display:grid; gap:var(--e15); }
   .pregunta-caja h2 { margin:0; text-transform:none; letter-spacing:normal; font-size:var(--t-l); line-height:1.35; overflow-wrap:anywhere; } .pregunta-caja p { margin:0; color:var(--suave); line-height:1.5; overflow-wrap:anywhere; }
@@ -489,8 +516,14 @@
   .aviso-flotante .aviso-cerrar:hover { background:var(--asfalto-2); }
 
   /* ---------- Entrada ---------- */
-  .acceso { max-width:440px; margin:8vh auto; padding:var(--e5) var(--e4); border-top:6px solid var(--acento); }
-  .acceso h2 { margin:0 0 var(--e1); font-size:var(--t-xxl); line-height:1; }
+  /* (2-dic-2026, maqueta de Acceso) marca encima de la tarjeta, línea azul (el amarillo es para incidencias), antetítulo y un h1 por pantalla */
+  .acceso-marca { max-width:440px; margin:6vh auto var(--e2); display:flex; align-items:center; gap:var(--e15); font:600 var(--t-m)/1.2 var(--letra-rotulo); color:var(--suave); text-transform:uppercase; letter-spacing:.06em; }
+  .acceso-marca .logo-acceso { margin:0; height:48px; padding:var(--e1) var(--e2); }
+  .acceso { max-width:440px; margin:0 auto 8vh; padding:var(--e5) var(--e4); border-top:6px solid var(--marca-fondo); }
+  .acceso .antetitulo { margin:0 0 var(--e05); font-size:var(--t-s); font-weight:600; text-transform:uppercase; letter-spacing:.08em; color:var(--marca); }
+  .acceso h1 { margin:0 0 var(--e1); font-size:var(--t-xxl); line-height:1; }
+  .acceso .pie-acceso { margin:var(--e3) 0 0; padding-top:var(--e2); border-top:1px solid var(--borde); font-size:var(--t-s); }
+  .arranque h1 { font-size:var(--t-xl); margin-bottom:var(--e1); }
   .acceso > .sub { margin-bottom:var(--e3); font-size:var(--t-m); }
   .acceso .boton.principal { width:100%; margin-top:var(--e1); min-height:52px; font-size:var(--t-m); }
   .acceso .enlaces { display:flex; gap:var(--e15); flex-wrap:wrap; margin-top:var(--e2); font-size:var(--t-s); }
@@ -560,7 +593,7 @@
     .descarga-directa, .descarga-directa .boton { width:100%; } .descarga-directa .estado-excel { text-align:left; }
     .ultimos li { grid-template-columns:minmax(0,1fr) auto; gap:var(--e15); } .ultimo-empresa, .ultimo-fecha { display:none; }
     .campos-ficha, .otros-datos { grid-template-columns:1fr; } .modal { padding:var(--e05); } .caja { padding:var(--e2); }
-    .acceso { margin:var(--e3) auto; padding:var(--e4) var(--e3); }
+    .acceso { margin:0 auto var(--e3); padding:var(--e4) var(--e3); } .acceso-marca { margin:var(--e2) auto; padding:0 var(--e1); }
   }
   /* (23-nov-2026, accesibilidad) a 320 px (igual que un zoom del 400 %) los dos botones de subir no cabían uno al lado del otro */
   @media (max-width:380px) { .tickets-subir { grid-template-columns:1fr; } .boton-grande b { white-space:normal; } }
@@ -583,7 +616,23 @@
     .tabla td::before { content:attr(data-etiqueta); color:var(--suave); font-size:var(--t-xs); font-weight:600; text-align:left; flex-shrink:0; max-width:45%; }
     .tabla td:first-child { font-size:var(--t-l); padding-bottom:var(--e1); } .tabla td:first-child::before { content:none; }
     .tabla td.largo { min-width:0; } .tabla td:empty { display:none; }
+    .tabla td.col-abrir { display:none; }                      /* la tarjeta entera ya se pulsa */
+    .tabla td .que-revisar { text-align:left; }
   }
+  /* (2-dic-2026, maqueta «Por revisar») documento, empresa y qué revisar de un vistazo; amarillo solo para incidencias */
+  .abrir-fila:has(> .doc-revision) { display:inline-flex; align-items:flex-start; gap:var(--e1); vertical-align:top; max-width:calc(100% - 40px); }
+  .abrir-fila:has(> .doc-revision) .mini { flex:none; margin:0; }
+  td:has(.doc-revision) > input.marca-fila { vertical-align:top; margin-top:4px; }
+  .doc-revision { display:block; min-width:0; }
+  .doc-revision .quien { font-weight:700; }
+  .doc-revision .detalle-doc { display:block; margin-top:2px; font-size:var(--t-xs); font-weight:400; color:var(--suave); font-variant-numeric:tabular-nums; }
+  .que-revisar { display:inline; line-height:1.5; }
+  .motivo-revision.incidencia { background:var(--aviso-f); color:var(--aviso); font-weight:600; padding:1px 6px; border-radius:4px; box-decoration-break:clone; -webkit-box-decoration-break:clone; }
+  .tabla th.col-abrir { color:transparent; }                   /* la cabecera «Abrir» la lee el lector; a la vista sobra */
+  .tabla td.col-abrir { white-space:nowrap; text-align:right; width:1%; }
+  .abrir-flecha { color:var(--marca); font-weight:600; }
+  tr.abrible:hover .abrir-flecha, tr.abrible:focus-within .abrir-flecha { text-decoration:underline; }
+  .cab-vista .empezar-revisar { align-self:flex-end; }
   /* Historial de cambios */
   .lista-historial { list-style:none; margin:0; padding:0; font-size:var(--t-s); }
   .lista-historial li { padding:var(--e1) 0; border-bottom:1px solid var(--borde); overflow-wrap:anywhere; }
@@ -619,14 +668,248 @@
   .linea-copias .detalle-copias { display:block; font-weight:400; margin-top:var(--e05); overflow-wrap:anywhere; }
   .punto.aviso { background:#E0A100; }
   .historial-ficha .vacio { padding:var(--e15); text-align:left; }
+
+  /* =====================================================================================================================
+     DISEÑO LIMPIO · prototipo del 3-dic-2026 (rama diseno-panel, sin publicar)
+     Referencias pedidas: Apple (jerarquía, espacio y grupos), ChatGPT y Claude (menú lateral plegable y búsqueda a la
+     vista) y Rossum (documento y datos en paralelo; en el móvil, uno u otro). Identidad propia: azul MCD y Barlow.
+     Todo va en este bloque, al final: lo de arriba no se ha tocado y quitar este bloque devuelve el aspecto anterior.
+     El amarillo queda solo para el foco del teclado y las incidencias.
+     ===================================================================================================================== */
+  :root { --radio-g:14px; --radio-m:10px; --sombra-tarjeta:0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06); --ancho-menu:248px; --ancho-menu-plegado:72px; }
+  @media (prefers-color-scheme: dark) { :root { --sombra-tarjeta:none; } }
+  h1, h2, .rotulo { text-transform:none; letter-spacing:-.005em; }
+
+  /* Cabecera clara, con la búsqueda en el centro */
+  header { background:var(--panel); color:var(--texto); border-bottom:1px solid var(--borde); min-height:60px; padding:0 var(--e3); gap:var(--e2); position:sticky; top:0; z-index:7; }
+  .logo img { height:34px; }
+  .logo span { color:var(--texto); border-left-color:var(--borde); font-size:var(--t-m); letter-spacing:.06em; }
+  header #estadoServicio { color:var(--suave); font-weight:500; }
+  header #estadoServicio.error { color:var(--error); }
+  header .pill.marca { background:var(--marca-suave); color:var(--marca); }
+  .usuario { color:var(--suave); }
+  .usuario .boton { background:var(--panel); color:var(--texto); border-color:var(--borde); }
+  .usuario .boton:hover:not(:disabled) { background:var(--gris-f); border-color:var(--borde-campo); }
+  .boton-plegar { display:inline-grid; place-items:center; width:40px; height:40px; margin-left:calc(-1 * var(--e1)); border:0; border-radius:var(--radio-m); background:none; color:var(--suave); cursor:pointer; flex:none; }
+  .boton-plegar:hover { background:var(--gris-f); color:var(--texto); }
+  .boton-plegar .icono-panel { width:22px; height:22px; }
+  header #btnBuscar { flex:0 1 420px; margin:0 auto; justify-content:flex-start; gap:var(--e1); min-height:40px; padding:0 var(--e15) 0 var(--e15);
+    border:1px solid var(--borde); border-radius:999px; background:var(--gris-f); color:var(--suave); font-weight:500; }
+  header #btnBuscar:hover { border-color:var(--borde-campo); background:var(--panel); color:var(--texto); }
+  header #btnBuscar .texto-buscar { flex:1; text-align:left; }
+  header #btnBuscar kbd { border:1px solid var(--borde); background:var(--panel); color:var(--suave); }
+  header #btnBuscar + .usuario { margin-left:0; }
+
+  /* Menú lateral claro, en tres grupos; el elegido en azul */
+  nav { background:var(--panel); border-right:1px solid var(--borde); padding:var(--e2) var(--e15); gap:2px; }
+  nav button { color:var(--suave); font-weight:600; border-radius:var(--radio-m); min-height:42px; }
+  nav button:hover { background:var(--gris-f); color:var(--texto); }
+  nav button:active { background:var(--borde); }
+  nav button.activo { background:var(--marca-suave); color:var(--marca); }
+  nav button.activo .icono-panel { color:var(--marca); }
+  nav .num { background:var(--marca-fondo); color:#fff; border-radius:999px; min-width:24px; text-align:center; }
+  nav button.activo .num { background:var(--marca-fondo); color:#fff; }
+  nav .nav-usuarios { margin-top:0; } nav .nav-usuarios::before { content:none; }
+  nav .nav-grupo { margin:var(--e2) var(--e15) var(--e05); font:700 var(--t-xs)/1.2 var(--letra); letter-spacing:.06em; text-transform:uppercase; color:var(--suave); }
+  nav button.nav-subir { border-radius:var(--radio-m); margin-bottom:var(--e15); }
+  .nav-texto { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  @media (min-width:961px) {
+    body:has(#menu button) { grid-template-columns:var(--ancho-menu) minmax(0,1fr); background:linear-gradient(90deg, var(--panel) calc(var(--ancho-menu) - 1px), var(--borde) calc(var(--ancho-menu) - 1px) var(--ancho-menu), var(--fondo) var(--ancho-menu)); }
+    body:has(#menu button) > #menu { top:60px; max-height:calc(100vh - 60px); min-height:calc(100vh - 60px); }
+    /* Plegado: solo iconos (el nombre sigue ahí para el lector de pantalla y sale al pasar el ratón) */
+    body.menu-plegado:has(#menu button) { grid-template-columns:var(--ancho-menu-plegado) minmax(0,1fr);
+      background:linear-gradient(90deg, var(--panel) calc(var(--ancho-menu-plegado) - 1px), var(--borde) calc(var(--ancho-menu-plegado) - 1px) var(--ancho-menu-plegado), var(--fondo) var(--ancho-menu-plegado)); }
+    body.menu-plegado nav { padding:var(--e2) var(--e1); }
+    body.menu-plegado nav button { justify-content:center; padding:10px 0; }
+    body.menu-plegado nav .nav-texto, body.menu-plegado nav button.nav-subir .solo-escritorio, body.menu-plegado nav button.nav-subir > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+    body.menu-plegado nav .nav-grupo { height:1px; margin:var(--e15) var(--e1); background:var(--borde); color:transparent; overflow:hidden; }
+    body.menu-plegado nav .num { position:absolute; top:4px; right:6px; margin:0; padding:0 5px; min-width:18px; font-size:11px; }
+  }
+
+  /* Estructura: más aire y un ancho cómodo de lectura */
+  main { max-width:1240px; padding:var(--e5) clamp(16px,3vw,48px) var(--e6); }
+  .cab-vista h1::before { content:none; }
+  .cab-vista { margin-bottom:var(--e3); }
+  .cab-vista h1 { font-size:clamp(30px,3vw,40px); }
+
+  /* Inicio: una cifra, una acción */
+  .foco.foco-limpio { display:block; padding:var(--e4); background:var(--panel); border:1px solid var(--borde); border-radius:var(--radio-g); box-shadow:var(--sombra-tarjeta); }
+  .foco-limpio h1 { font-size:clamp(34px,4vw,52px); line-height:1.02; max-width:none; }
+  .foco-limpio .lead { font-size:var(--t-l); margin-top:var(--e15); }
+  .foco-limpio .acciones { margin-top:var(--e3); gap:var(--e15); }
+  .foco-limpio.al-dia h1 { color:var(--ok); }
+  .boton.accion-dominante { min-height:52px; padding:0 var(--e4); border-radius:var(--radio-m); font-size:var(--t-l); }
+  .boton.secundario-claro { display:inline-flex; align-items:center; gap:var(--e1); min-height:52px; padding:0 var(--e3); border-radius:var(--radio-m); background:var(--panel); border:1px solid var(--borde-campo); color:var(--marca); font-weight:600; }
+  .boton.secundario-claro:hover { background:var(--marca-suave); }
+  .grupo-inicio { margin-top:var(--e5); }
+  .rotulo-grupo { font:700 var(--t-xl)/1.2 var(--letra-rotulo); margin:0 0 var(--e15); color:var(--texto); }
+  .metricas.accesos { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:var(--e2); margin:0; border-top:0; }
+  .foco ~ .grupo-inicio .metricas { margin:0; }
+  .acceso-inicio { display:grid !important; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--e2); padding:var(--e3) !important; text-align:left; width:100%; margin:0;
+    background:var(--panel) !important; border:1px solid var(--borde) !important; border-radius:var(--radio-g) !important; box-shadow:var(--sombra-tarjeta); cursor:pointer; }
+  .metrica.acceso-inicio + .metrica.acceso-inicio, .acceso-inicio + .acceso-inicio { padding-left:var(--e3) !important; border-left:1px solid var(--borde) !important; }
+  .acceso-inicio:hover { border-color:var(--marca) !important; }
+  .acceso-inicio:hover .metrica-nombre { text-decoration:none; }
+  .acceso-icono { display:grid; place-items:center; width:48px; height:48px; border-radius:12px; background:var(--marca-suave); color:var(--marca); }
+  .acceso-icono .icono-panel { width:24px; height:24px; }
+  .acceso-inicio .metrica-nombre { color:var(--suave); font-weight:600; letter-spacing:0; text-transform:none; font-size:var(--t-s); }
+  .acceso-inicio strong { display:block; font:700 32px/1.1 var(--letra-rotulo); color:var(--texto); }
+  .acceso-inicio .metrica-ayuda { display:block; color:var(--suave); font-size:var(--t-xs); }
+  .acceso-flecha { color:var(--suave); font-size:28px; line-height:1; }
+  .foco + .grupo-inicio + .banda-subir, .grupo-inicio + .banda-subir, .foco + .banda-subir { margin:var(--e5) 0 0; }
+  .banda-subir { border:1px dashed var(--borde-campo); border-radius:var(--radio-g); background:var(--panel); }
+  .banda-subir h2 { font-size:var(--t-xl); }
+  .inicio-columnas { margin-top:var(--e5); gap:var(--e3); }
+  .grupo-lista { background:var(--panel); border:1px solid var(--borde); border-radius:var(--radio-g); padding:var(--e3); box-shadow:var(--sombra-tarjeta); }
+  .grupo-lista > h2 { font:700 var(--t-l)/1.2 var(--letra-rotulo); padding-bottom:var(--e15); border-bottom:1px solid var(--borde); margin-bottom:0; }
+  .empresa-datos .dato { border-radius:999px; }
+  .empresa-datos .dato.aviso { background:none; border-color:transparent; color:var(--marca); text-decoration:underline; text-underline-offset:3px; }
+  .empresa-datos .dato.aviso b { color:var(--marca); }
+  .herramientas-rejilla { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--e2); align-items:start; }
+  .herramientas-rejilla > * { min-width:0; }
+  .herramientas-rejilla > section, .herramientas-rejilla > div:first-child { background:var(--panel); border:1px solid var(--borde); border-radius:var(--radio-g); padding:var(--e3); box-shadow:var(--sombra-tarjeta); margin:0; }
+  .lista-herramientas { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:var(--e1); }
+  .herramienta { display:flex; align-items:center; gap:var(--e15); min-height:60px; padding:var(--e15) var(--e2); border:1px solid var(--borde); border-radius:var(--radio-m); background:var(--panel);
+    color:var(--texto); font:inherit; text-align:left; cursor:pointer; min-width:0; }
+  button.herramienta:hover { border-color:var(--marca); }
+  .herramienta .icono-panel { color:var(--marca); width:22px; height:22px; }
+  .herramienta .hoja-texto b { color:var(--texto); font-size:var(--t-s); } .herramienta .hoja-texto small { color:var(--suave); opacity:1; }
+  .herramienta.dato-fijo { cursor:default; background:var(--gris-f); }
+  .linea-servicio { margin-top:var(--e4); }
+  @media (max-width:900px) { .herramientas-rejilla { grid-template-columns:1fr; } }
+
+  /* Por revisar: el motivo delante; la clase de pendiente, detrás y sin color */
+  .ayuda-plegable { margin:var(--e1) 0 var(--e2); color:var(--suave); font-size:var(--t-s); }
+  .ayuda-plegable > summary { cursor:pointer; color:var(--marca); font-weight:600; width:max-content; max-width:100%; min-height:32px; display:flex; align-items:center; }
+  .pill.tipo-pendiente { background:var(--gris-f); color:var(--suave); font-weight:600; white-space:nowrap; }
+  .tabla { border-radius:var(--radio-g); }
+
+  /* Ficha: qué hacer, arriba; cada grupo se puede plegar */
+  .que-hacer { margin:0 0 var(--e2); padding:var(--e2) var(--e2) var(--e15); border:1px solid var(--error); border-left-width:4px; border-radius:var(--radio-m); background:var(--error-f); }
+  .que-hacer.que-hacer-manual { border-color:var(--marca); background:var(--marca-suave); }
+  .que-hacer h3 { margin:0 0 var(--e1); font:700 var(--t-l)/1.2 var(--letra-rotulo); color:var(--texto); }
+  .lista-que-hacer { list-style:none; margin:0; padding:0; display:grid; gap:var(--e1); }
+  .lista-que-hacer li { display:grid; gap:2px; }
+  .que-hacer-motivo { font-weight:600; color:var(--texto); }
+  .que-hacer-campos { display:flex; flex-wrap:wrap; gap:0 var(--e2); }
+  .que-hacer-campos .ir-casilla { min-height:32px; padding:0; font-size:var(--t-s); }
+  .que-hacer-pie { margin:var(--e1) 0 0; font-size:var(--t-xs); color:var(--suave); }
+  /* (4-dic-2026) Duplicado no es Revisar: otro color. Acceso directo al comparador que hay más abajo en la ficha */
+  .que-hacer.que-hacer-duplicado { border-color:var(--aviso); background:var(--aviso-f); }
+  .que-hacer:not(.aviso-revisar):not(.que-hacer-manual) { border-color:var(--marca); background:var(--marca-suave); }
+  .que-hacer-comparar { display:flex; flex-wrap:wrap; gap:var(--e1); margin:var(--e15) 0 0; }
+  .que-hacer-comparar .ir-comparar { min-height:40px; }
+  .grupo-ficha { margin:0 0 var(--e15); border:1px solid var(--borde); border-radius:var(--radio-m); background:var(--panel); }
+  .grupo-ficha > summary { display:flex; align-items:center; gap:var(--e1); min-height:44px; padding:0 var(--e2); cursor:pointer; font-weight:700; letter-spacing:.02em; }
+  .grupo-ficha.con-marca { border-color:var(--error); }
+  .grupo-ficha > .seccion-ficha { border:0; margin:0; padding:0 var(--e2) var(--e2); }
+  .grupo-ficha > .seccion-ficha > legend { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  .alternar-ficha { display:none; }
+  @media (max-width:960px), (max-height:560px) {
+    .caja.revision-amplia .alternar-ficha { display:grid; grid-template-columns:1fr 1fr; gap:4px; position:sticky; top:0; z-index:4; margin:0; padding:var(--e1) var(--e15); background:var(--panel); border-bottom:1px solid var(--borde); }
+    .alternar-opcion { min-height:44px; border:0; border-radius:var(--radio-m); background:var(--gris-f); color:var(--suave); font:600 var(--t-m)/1 var(--letra); cursor:pointer; }
+    .alternar-opcion[aria-pressed="true"] { background:var(--marca-fondo); color:#fff; }
+    .caja.revision-amplia.movil-ver-datos:not(.modo-documento) .vista-documento { display:none; }
+    .caja.revision-amplia.movil-ver-documento:not(.modo-datos) .editor-documento { display:none; }
+    .caja.revision-amplia.movil-ver-documento:not(.modo-documento) .vista-documento { height:calc(100dvh - 250px); min-height:340px; border-bottom:0; }
+  }
+
+  /* Móvil: barra de abajo y hoja «Más», claras; la búsqueda (lupa) siempre arriba */
+  @media (max-width:960px) {
+    nav:not(:empty) { background:var(--panel); border-top:1px solid var(--borde); border-right:0; box-shadow:0 -4px 16px rgba(16,24,40,.06); }
+    nav .nav-grupo { display:none; }
+    nav .nav-mas { color:var(--suave); }
+    nav .nav-mas.activo { background:var(--marca-suave); color:var(--marca); }
+    nav button.nav-subir { margin:0; }
+    .boton-plegar { display:none; }
+    header { padding:0 var(--e15); }
+    header #btnBuscar { flex:0 0 auto; margin-left:auto; padding:0; width:44px; height:44px; justify-content:center; border-radius:50%; }
+    header #btnBuscar .texto-buscar, header #btnBuscar kbd { display:none; }
+    header #btnBuscar + .usuario { margin-left:0; }
+    .foco.foco-limpio { padding:var(--e3) var(--e2); }
+    .foco-limpio .acciones > .boton { flex:1 1 100%; justify-content:center; }
+  }
+  @media (max-width:560px) {
+    header #btnBuscar:not([hidden]) { display:inline-flex; }
+    header #estadoServicio { font-size:0; gap:0; }            /* en el móvil, solo el punto de color (el texto lo sigue diciendo al lector: aria) */
+    .logo span { display:none; }
+  }
+  .hoja-caja { background:var(--panel); color:var(--texto); border-top-color:var(--marca-fondo); box-shadow:0 -12px 40px rgba(16,24,40,.25); }
+  .hoja-cab b { color:var(--texto); }
+  .hoja-cerrar { border-color:var(--borde); color:var(--texto); } .hoja-cerrar:hover { background:var(--gris-f); color:var(--texto); }
+  .hoja-opcion { background:var(--gris-f); border-color:var(--borde); color:var(--texto); }
+  .hoja-opcion:hover { border-color:var(--marca); color:var(--texto); }
+  .hoja-opcion .icono-panel { color:var(--marca); }
+  .hoja-texto b { color:var(--texto); } .hoja-texto small { color:var(--suave); opacity:1; }
+  .hoja-opcion.activo { background:var(--marca-suave); border-color:var(--marca); }
+  .hoja-opcion.activo .icono-panel, .hoja-opcion.activo .hoja-texto b, .hoja-opcion.activo .hoja-texto small { color:var(--marca); }
+
+  /* Ficha en el móvil: cabecera en dos líneas (título; flechas y Cerrar). «Ampliar formulario» sobra: «Datos» y
+     «Documento» ya enseñan cada mitad a pantalla completa. */
+  @media (max-width:960px) {
+    .caja.revision-amplia > .cab { gap:var(--e1); padding:var(--e1) var(--e2); }
+    .caja.revision-amplia > .cab h2 { flex:1 1 100%; font-size:var(--t-l); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+    .caja.revision-amplia > .cab .ampliar-ficha { display:none; }
+    .caja.revision-amplia > .cab .flechas-ficha { margin-right:auto; }
+    .caja.revision-amplia > .cab .boton { min-height:40px; padding-top:0; padding-bottom:0; }
+  }
+
+  /* El título recibe el foco al cambiar de sección (para el lector de pantalla); no hace falta un marco negro encima */
+  main h1[tabindex="-1"]:focus, main h1[tabindex="-1"]:focus-visible { outline:none; box-shadow:none; }
+
+  /* ---------- Ficha en el móvil, segunda pasada (3-dic-2026, revisión de Codex) ----------
+     Pie compacto: una fila con la acción principal (según el estado) y, a su izquierda, «Descartar» y la otra, más
+     pequeñas. «N campos modificados» solo sale cuando hay cambios; el mensaje, solo cuando dice algo. */
+  @media (max-width:960px), (max-height:560px) {
+    .caja.revision-amplia .pie-revision.pie-compacto { display:flex; flex-direction:column; gap:4px; padding:var(--e1) var(--e15) calc(var(--e1) + env(safe-area-inset-bottom)); }
+    .pie-compacto .cambios-ficha { font-size:var(--t-xs); font-weight:600; color:var(--marca); }
+    .pie-compacto:not(.con-cambios) .cambios-ficha { display:none; }
+    .pie-compacto .mensaje-ficha:empty { display:none; }
+    .pie-compacto .mensaje-ficha { margin:0; font-size:var(--t-xs); }
+    .pie-compacto .acciones-revision { display:flex; flex-wrap:nowrap; gap:6px; margin:0; justify-content:flex-end; }
+    .pie-compacto .acciones-revision > .boton { flex:none; min-height:44px; margin:0; padding:0 10px; font-size:var(--t-s); white-space:nowrap; }
+    .pie-compacto .acciones-revision > .boton[hidden] { display:none; }
+    .pie-compacto .acciones-revision > .accion-principal { flex:1 1 auto; min-width:0; order:3; overflow:hidden; text-overflow:ellipsis; }
+    .pie-compacto .acciones-revision > .boton.principal:not(.accion-principal),
+    .pie-compacto .acciones-revision > .boton.revisar:not(.accion-principal) { background:var(--panel); color:var(--marca); border:1px solid var(--borde); box-shadow:none; }
+    .pie-compacto .acciones-revision > .boton.principal:not(.accion-principal):disabled { color:var(--suave); opacity:.7; }
+    .pie-compacto .acciones-revision > .boton[data-corto] { font-size:0; }
+    .pie-compacto .acciones-revision > .boton[data-corto]::after { content:attr(data-corto); font-size:var(--t-s); }
+    /* (4-dic-2026) a 320 px «Revisado y siguiente» no cabe junto a los otros dos: nombre mínimo (el lector oye el entero) */
+    @media (max-width:350px) { .pie-compacto .acciones-revision > .boton[data-minimo]::after { content:attr(data-minimo); } }
+    /* el campo con el foco no se queda debajo de «Datos / Documento» ni del pie */
+    .caja.revision-amplia .editor-documento :is(input, select, textarea) { scroll-margin:80px 0 96px; }
+  }
+  /* Revisión manual: lo que se puede hacer, junto, debajo del motivo */
+  .acciones-manuales { margin:0 0 var(--e2); padding:var(--e2); border:1px solid var(--borde); border-radius:var(--radio-m); background:var(--panel); }
+  .acciones-manuales h3 { margin:0 0 var(--e1); font:700 var(--t-m)/1.2 var(--letra-rotulo); }
+  .accion-manual { display:flex; flex-wrap:wrap; align-items:center; gap:var(--e05) var(--e15); }
+  .accion-manual + .accion-manual { margin-top:var(--e15); padding-top:var(--e15); border-top:1px solid var(--borde); }
+  .accion-manual:empty { display:none; }
+  .accion-manual .aviso-tachado { display:flex; flex-wrap:wrap; align-items:center; gap:var(--e05) var(--e15); margin:0; padding:0; border:0; background:none; }
+  .accion-manual .sub { flex:1 1 14em; color:var(--suave); font-size:var(--t-s); }
+
+  /* Sin flechas ni «Volver», «Cerrar» va en la misma línea que el título (una línea menos en el móvil) */
+  @media (max-width:960px) {
+    .caja.revision-amplia > .cab:not(:has(.flechas-ficha, .volver-ficha)) h2 { flex:1 1 0; }
+  }
+
+  /* En el móvil la ficha ocupa la pantalla entera: sin franja de fondo bajo el pie (12-15 px menos de nada) */
+  @media (max-width:960px) {
+    #modal:has(> .caja.revision-amplia) { padding:0; }
+    #modal > .caja.revision-amplia { width:100%; height:100dvh; max-height:100dvh; border-radius:0; }
+  }
 </style>
 </head>
 <body>
 <a class="saltar" href="#vista">Saltar al contenido</a>
 <header>
+  <!-- (3-dic-2026, prototipo de diseño) plegar el menú lateral, como en ChatGPT o Claude (solo en el ordenador) -->
+  <button class="boton-plegar" id="btnPlegar" type="button" hidden aria-controls="menu" aria-expanded="true" aria-label="Plegar el menú lateral"><svg viewBox="0 0 24 24" aria-hidden="true" class="icono-panel"><path d="M3 4h18v16H3z M9 4v16"/></svg></button>
   <div class="logo"><img src="logo.svg" alt="MCD"><span>Gestión documental</span></div>
   <span id="estadoServicio" class="pill" hidden>Servicio…</span>
-  <button class="boton" id="btnBuscar" type="button" hidden aria-keyshortcuts="Control+K" title="Buscar en todos los documentos (Ctrl+K)">Buscar <kbd>Ctrl K</kbd></button>
+  <!-- La búsqueda general, siempre a la vista (en el móvil, solo la lupa) -->
+  <button class="boton" id="btnBuscar" type="button" hidden aria-keyshortcuts="Control+K" aria-label="Buscar documentos" title="Buscar en todos los documentos (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true" class="icono-panel"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 1 0 0 13 M15.5 15.5 21 21"/></svg><span class="texto-buscar">Buscar documentos</span> <kbd>Ctrl K</kbd></button>
   <div class="usuario" id="usuario"></div>
 </header>
 <nav id="menu" aria-label="Secciones del panel"></nav>
@@ -643,6 +926,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js" integrity="sha384-GFr3yTh5lJznCbZfpTtXnwboFsxqtTQoeTZCRHhE0579KrRmlCzen5AA8ohaB5ug" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=v36d177f"></script>
+<script src="app.js?v=vd96b2c6"></script>
 </body>
 </html>
