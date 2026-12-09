@@ -323,6 +323,52 @@ function etiquetaDocumento(hoja, f, id, sinTipo) {
   var n = nombreDocumento(hoja, f, sinTipo); id = id || (f && f.id_doc) || '';
   return h('span', { class: 'nombre-doc', 'data-id-doc': id || null, 'data-hoja-doc': hoja || null }, n ? [n, id ? h('small', { class: 'id-doc' }, id) : null] : (id || '—'));
 }
+// (9-dic-2026) El dato elegido como nombre en «Nombre» (ver MODOS_NOMBRE). '' si el documento no lo tiene.
+function modosDe(vista) { var l = MODOS_POR_VISTA[vista]; return MODOS_NOMBRE.filter(function (m) { return !l || l.indexOf(m[0]) >= 0; }); }
+function modoActual() {                     // lo elegido, si vale en esta sección (las facturas no tienen ruta ni referencia del viaje)
+  return modosDe(S.vista).some(function (m) { return m[0] === S.mostrarComo; }) ? S.mostrarComo : 'nombre';
+}
+function valorComo(hoja, f, modo) {
+  if (!f) return '';
+  function t(v) { return texto(v).replace(/\s+/g, ' ').trim(); }
+  var alb = hoja === 'albaranes', fac = hoja === 'facturas', tck = hoja === 'tickets';
+  if (modo === 'referencia') return alb ? t(f.referencia_facturacion) : '';
+  if (modo === 'numero') return t(fac ? f.num_factura : alb ? f.num_albaran : tck ? f.numero : '');
+  if (modo === 'fecha') return fecha(hoja === 'revision' ? f.fecha_alta : f.fecha);
+  if (modo === 'importe') { var v = alb ? f.importe : f.total; return v === null || v === undefined || v === '' ? '' : euros(v); }
+  if (modo === 'quien') return alb ? [t(f.cliente), t(f.nombre)].filter(Boolean).join(' · ') : tck ? t(f.categoria === 'Combustible' ? f.estacion || f.comercio : f.comercio) : t(f.nombre);
+  if (modo === 'empresa') return t(f.empresa);
+  if (modo === 'matricula') return t(f.matricula);
+  if (modo === 'ruta') return alb ? [t(f.origen), t(f.destino)].filter(Boolean).join(' → ') : '';
+  return '';
+}
+// La primera celda de una lista según «Nombre» y «Ver»: el dato elegido en grande, el ID en pequeño y, en miniaturas, el
+// nombre de siempre debajo. Al pasar el ratón se ve el nombre de siempre. normal = lo que se enseñaba hasta ahora.
+function celdaComo(hoja, f, id, normal, cuadricula) {
+  var modo = modoActual();
+  if (modo === 'nombre') return cuadricula ? etiquetaDocumento(hoja, f, id) : normal;
+  var v = valorComo(hoja, f, modo), nombre = nombreDocumento(hoja, f);
+  return h('span', { class: 'nombre-doc nombre-como', title: nombre ? nombre + ' (' + id + ')' : id || null, 'data-id-doc': id || null, 'data-hoja-doc': hoja || null }, [
+    v ? h('b', { class: 'valor-como' }, v) : h('span', { class: 'falta-como' }, FALTA_MODO[modo] || '—'),
+    id ? h('small', { class: 'id-doc' }, id) : null,
+    cuadricula && nombre ? h('span', { class: 'resto-nombre' }, nombre) : null]);
+}
+function tituloPrimeraColumna(normal) { var m = modoActual(); return m === 'nombre' ? normal : TITULO_MODO[m]; }
+function enMiniaturas() { return S.vistaDocs === 'miniaturas'; }
+// «Ver: Lista | Miniaturas» y «Nombre: …», en Facturas, Albaranes, Tickets y Todo por días
+function controlesVista() {
+  var ver = h('div', { class: 'segmentos', role: 'group', 'aria-label': 'Cómo ver los documentos' }, [['lista', 'Lista'], ['miniaturas', 'Miniaturas']].map(function (o) {
+    var activo = S.vistaDocs === o[0];
+    return h('button', { type: 'button', class: activo ? 'activo' : '', 'aria-pressed': activo ? 'true' : 'false', 'data-foco': 'ver-' + o[0], onclick: function () {
+      if (activo) return;
+      S.vistaDocs = o[0]; guardarPreferencia(CLAVE_VER_DOCUMENTOS, o[0]); S.focoPendiente = 'ver-' + o[0]; pintar();
+    } }, o[1]);
+  }));
+  var como = h('select', { 'aria-label': 'Qué se ve como nombre de cada documento', 'data-foco': 'sel-como' }, modosDe(S.vista).map(function (m) { return h('option', { value: m[0] }, m[1]); }));
+  como.value = modoActual();
+  como.addEventListener('change', function () { S.mostrarComo = como.value; guardarPreferencia(CLAVE_NOMBRE_DOCUMENTOS, como.value); S.focoPendiente = 'sel-como'; pintar(); });
+  return h('div', { class: 'controles-vista' }, [h('span', { class: 'campo-corto' }, ['Ver', ver]), h('label', { class: 'campo-corto' }, ['Nombre', como])]);
+}
 // "VTX-0049 (Almacenes Ejemplo · albarán 12345 · 16/11)" para preguntas y avisos, que solo admiten texto
 function idConNombre(hoja, f, id) { var n = nombreDocumento(hoja, f); return n ? id + ' (' + n + ')' : id; }
 function tituloFicha(titulo, hoja, f) {
@@ -333,6 +379,13 @@ function tituloFicha(titulo, hoja, f) {
 // Una orden de carga se guarda con los albaranes, pero aparte (supabase/ordenes_carga.sql): no cuenta como albarán ni espera factura
 function esOrdenDeCarga(f) { return !!f && f.clase === 'orden_carga'; }
 function numeroId(id) { var m = /(\d+)\D*$/.exec(texto(id)); return m ? Number(m[1]) : 0; }
+// «hoy 10:35», «ayer 18:02» o «05/12 09:10»: cabe en la columna de la fecha
+function horaDeLlegada(iso) {
+  var d = new Date(iso); if (isNaN(d)) return fecha(iso);
+  var hora = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }), dia = fechaLocalIso(d), hoy = new Date(), ayer = new Date(); ayer.setDate(ayer.getDate() - 1);
+  return dia === fechaLocalIso(hoy) ? 'hoy ' + hora : dia === fechaLocalIso(ayer) ? 'ayer ' + hora : dia.slice(8, 10) + '/' + dia.slice(5, 7) + ' ' + hora;
+}
+var LLEGADAS_POR_CAMINO = 6;                 // (9-dic-2026) Inicio: los últimos que han llegado por correo y, aparte, los subidos
 var COLUMNAS_NOMBRE_ALBARAN = 'id_doc,num_albaran,nombre,fecha,origen,destino,importe,tipo_albaran,estado,clase,cliente';   // lo que hace falta para nombrar un albarán
 // Datos mínimos de otros documentos de los que solo se tiene el ID (el principal de un pack, lo último que ha
 // llegado...). Se guardan mientras no cambie nada. Si la consulta falla, se enseña el ID y ya está.
@@ -373,6 +426,20 @@ async function consultaTodo(crear, maximo) {
 var EMPRESAS = [];
 var S = { vista: 'inicio', todoPor: 'subida', todoDias: 7, empresa: null, todasEmpresas: true, buscar: '', filtro: 'Activos', periodo: '', periodoComb: 'mes', periodoTck: '', estadoTck: '', catTck: 'comidas', gasTck: 'nieves', tablaComb: '', sentido: 'recibidos', pagina: 1, carpeta: '', mes: mesActual(), datos: null, pendientes: 0, rol: null, usuario: null, denegado: false,
   periodoHis: 'mes', tipoHis: 'cambios', usuarioHis: '', empresaHis: '', buscarCam: '', conIva: false };
+// (9-dic-2026, petición de la persona) Cómo se ven los documentos en las listas: en LISTA o en MINIATURAS (los documentos en
+// pequeño), y QUÉ dato hace de nombre («en el nombre, su referencia del viaje»). Se recuerda en este navegador; solo se guarda
+// la elección (p. ej. «miniaturas», «referencia»), nunca nada de un documento.
+var MODOS_NOMBRE = [['nombre', 'Lo de siempre (quién, número, fecha)'], ['referencia', 'Referencia del viaje'], ['numero', 'Número'], ['fecha', 'Fecha'],
+  ['importe', 'Importe o total'], ['quien', 'Cliente o proveedor'], ['empresa', 'Empresa del grupo'], ['matricula', 'Matrícula'], ['ruta', 'Ruta (origen → destino)']];
+var MODOS_POR_VISTA = { albaranes: null, todo: null,                       // null = todos
+  facturas: ['nombre', 'numero', 'fecha', 'importe', 'quien', 'empresa', 'matricula'], tickets: ['nombre', 'numero', 'fecha', 'importe', 'quien', 'empresa', 'matricula'] };
+var TITULO_MODO = { referencia: 'Ref. del viaje', numero: 'Número', fecha: 'Fecha', importe: 'Importe', quien: 'Cliente / proveedor', empresa: 'Empresa', matricula: 'Matrícula', ruta: 'Ruta' };
+var FALTA_MODO = { referencia: 'sin referencia', numero: 'sin número', fecha: 'sin fecha', importe: 'sin importe', quien: 'sin nombre', empresa: 'sin empresa', matricula: 'sin matrícula', ruta: 'sin ruta' };
+var CLAVE_VER_DOCUMENTOS = 'mcd-ver-documentos', CLAVE_NOMBRE_DOCUMENTOS = 'mcd-nombre-documentos';
+function leerPreferencia(clave, validos, porDefecto) { try { var v = localStorage.getItem(clave); return validos.indexOf(v) >= 0 ? v : porDefecto; } catch (e) { return porDefecto; } }
+function guardarPreferencia(clave, valor) { try { localStorage.setItem(clave, valor); } catch (e) { /* sin almacenamiento: solo mientras la página esté abierta */ } }
+S.vistaDocs = leerPreferencia(CLAVE_VER_DOCUMENTOS, ['lista', 'miniaturas'], 'lista');
+S.mostrarComo = leerPreferencia(CLAVE_NOMBRE_DOCUMENTOS, MODOS_NOMBRE.map(function (m) { return m[0]; }), 'nombre');
 var VISTAS = [['inicio', 'Inicio'], ['facturas', 'Facturas'], ['albaranes', 'Albaranes'], ['revision', 'Por revisar'], ['todo', 'Todo por días'], ['combustible', 'Combustible'], ['tickets', 'Tickets'], ['documentos', 'Archivos'], ['negocio', 'Vencimientos'], ['camiones', 'Camiones']];
 var temporizadorBusqueda = null, secuenciaCarga = 0;
 
@@ -503,13 +570,8 @@ function consultaLista(f) {
   if (tabla === 'albaranes' && f.cliente) q = f.cliente === SIN_CLIENTE ? q.or('cliente.is.null,cliente.eq.""') : q.eq('cliente', f.cliente);
   var rango = rangoPeriodo(f.periodo);
   if (rango) q = q.gte('fecha', rango[0]).lt('fecha', rango[1]);
-  var b = limpiarBusqueda(f.buscar || '');
-  if (b) {
-    var cols = tabla === 'facturas' ? ['id_doc', 'num_factura', 'nombre', 'nif', 'matricula', 'concepto', 'observaciones', 'albaranes']
-                                    : ['id_doc', 'num_albaran', 'nombre', 'nif', 'matricula', 'concepto', 'observaciones', 'num_factura', 'origen', 'destino', 'referencias',
-                                       'cliente', 'referencia_facturacion'];     // (30-nov-2026) también por el cliente y por la referencia del viaje
-    q = q.or(cols.map(function (c) { return c + '.ilike.%' + b + '%'; }).join(','));
-  }
+  // (9-dic-2026) Buscar de cualquier forma: fechas, importes, empresa, referencia… (ver interpretarBusqueda)
+  if (limpiarBusqueda(f.buscar || '')) q = aplicarBusqueda(q, tabla, f.buscar);
   return q.order('fecha', { ascending: false, nullsFirst: false }).order('empresa').order('id_doc', { ascending: false });
 }
 function filtrosPantalla() {
@@ -1147,8 +1209,11 @@ function cargar(mostrarCargando, conservarBarra, forzar) {
     destino.textContent = ''; destino.appendChild(h('div', { class: 'cargando' }, 'Cargando…'));
   }
   var promesa;
-  if (solicitud.vista === 'inicio') promesa = Promise.all([rpc('panel_inicio'), rpc('panel_mis_secciones').catch(function () { return null; })]).then(function (rs) {
-    var d = rs[0]; if (d) d.misSecciones = rs[1] && Array.isArray(rs[1].secciones) ? rs[1].secciones : null; return d;      // sin la función (SQL sin pegar): todas
+  if (solicitud.vista === 'inicio') promesa = Promise.all([rpc('panel_inicio'), rpc('panel_mis_secciones').catch(function () { return null; }),
+    rpc('panel_llegadas', { p_cuantos: LLEGADAS_POR_CAMINO }).catch(function () { return null; })]).then(function (rs) {
+    var d = rs[0]; if (d) d.misSecciones = rs[1] && Array.isArray(rs[1].secciones) ? rs[1].secciones : null;      // sin la función (SQL sin pegar): todas
+    if (d) d.llegadas = rs[2] && Array.isArray(rs[2].correo) && Array.isArray(rs[2].casa) ? rs[2] : null;          // sin llegadas.sql: la lista de siempre
+    return d;
   });
   else if (solicitud.vista === 'facturas' || solicitud.vista === 'albaranes') promesa = cargarTabla(solicitud);
   else if (solicitud.vista === 'revision') promesa = rpc('panel_revision');
@@ -1206,6 +1271,136 @@ function firmaDatos(solicitud, d) {
   try { return JSON.stringify([copia, fechaLocalIso(new Date()), new Date().getHours() < 10, vivo, MINIATURAS, d]); } catch (e) { return String(Math.random()); }
 }
 function limpiarBusqueda(q) { return q.replace(/[,()"'\\%*]/g, ' ').trim().slice(0, 100); }
+
+// ---------------------------------------------------------------------
+// BUSCAR DE CUALQUIER FORMA (9-dic-2026, petición de la persona: «buscar por días, totales, empresa o referencia de
+// factura… de cualquier forma cualquier resultado»). Lo escrito se parte en trozos y TODOS tienen que encajar (antes se
+// buscaba la frase entera tal cual). Cada trozo vale de todas las formas que pueda querer decir, a la vez:
+//   - palabras y números: en el número, la referencia del viaje, el cliente o proveedor, el NIF, la matrícula, la empresa,
+//     el estado, el concepto, las notas…
+//   - un día («15/11», «15/11/2026», «hoy», «ayer»), un mes («noviembre», «nov 2026», «11/2026») o un año («2026»):
+//     por la FECHA del documento o por el DÍA EN QUE SE SUBIÓ;
+//   - un importe («150», «150,50», «1.234,56 €», «>100 €», «<50»): por el total o el importe.
+// Un trozo que puede ser varias cosas (un «150» puede ser un número o un importe) vale de cualquiera de ellas: buscar así
+// nunca encuentra MENOS que buscar el texto tal cual. Solo lee: no hay nada nuevo en el servidor.
+// ---------------------------------------------------------------------
+var MESES_BUSQUEDA = { enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7, agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12 };
+// las abreviaturas solo cuentan como mes si llevan el año detrás («nov 2026»): «mar» o «jul» solos son, casi siempre, parte de un nombre
+var MESES_CORTOS = { ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9, sept: 9, set: 9, oct: 10, nov: 11, dic: 12 };
+var PALABRAS_VACIAS = ['de', 'del', 'la', 'el', 'los', 'las', 'y', 'en', 'a', 'al'];
+var MAXIMO_TROZOS_BUSQUEDA = 6;            // más trozos no afinan más y alargan la consulta
+var TEXTO_BUSQUEDA = {
+  facturas: ['id_doc', 'num_factura', 'nombre', 'nif', 'matricula', 'concepto', 'observaciones', 'albaranes', 'empresa', 'estado', 'tipo_factura', 'categoria_gasto'],
+  albaranes: ['id_doc', 'num_albaran', 'nombre', 'nif', 'matricula', 'concepto', 'observaciones', 'num_factura', 'origen', 'destino', 'referencias', 'cliente',
+    'referencia_facturacion', 'empresa', 'estado', 'estado_factura', 'tipo_albaran', 'codigo_conductor', 'factura_vinculada'],
+  tickets: ['id_doc', 'comercio', 'numero', 'matricula', 'concepto', 'estacion', 'categoria', 'empresa', 'estado', 'nif']
+};
+var IMPORTES_BUSQUEDA = { facturas: ['total', 'base_imponible'], albaranes: ['importe'], tickets: ['total'] };
+function sinTildes(t) { return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+function diaValido(a, m, d) { var x = new Date(a, m - 1, d); return x.getFullYear() === a && x.getMonth() === m - 1 && x.getDate() === d; }
+function isoDia(a, m, d) { return a + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0'); }
+function diaSiguiente(iso) { var x = new Date(iso + 'T12:00:00'); x.setDate(x.getDate() + 1); return fechaLocalIso(x); }
+function mesSiguiente(a, m) { return m === 12 ? isoDia(a + 1, 1, 1) : isoDia(a, m + 1, 1); }
+// «1.234,56» / «1234,56» / «150.5» / «150» -> número; null si no es un importe
+function leerImporte(t) {
+  t = String(t || '').replace(/\s/g, '');
+  var n = null;
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t)) n = Number(t.replace(/\./g, '').replace(',', '.'));
+  else if (/^\d+(,\d{1,2})?$/.test(t)) n = Number(t.replace(',', '.'));
+  else if (/^\d+\.\d{1,2}$/.test(t)) n = Number(t);
+  return n !== null && isFinite(n) && n < 1e10 ? Math.round(n * 100) / 100 : null;
+}
+// Lo escrito -> lista de trozos. Cada trozo: { texto, dias: [iso], rangos: [[desde, hasta]], importe: { op, valor }, etiqueta }
+function interpretarBusqueda(q, hoy) {
+  hoy = hoy || new Date();
+  var anio = hoy.getFullYear(), mesHoy = hoy.getMonth() + 1;
+  var palabras = String(q || '').slice(0, 100).trim().split(/\s+/).filter(Boolean), trozos = [];
+  function textoDe(p) { var t = limpiarBusqueda(p); return t && t.length <= 60 ? t : ''; }
+  function mesEnLetra(m) { return MESES[m - 1].toLowerCase(); }
+  function anioDe(t) { var m = /^(\d{2}|\d{4})$/.exec(t); if (!m) return null; var a = Number(t); if (t.length === 2) a += 2000; return a >= 1990 && a <= 2099 ? a : null; }
+  for (var i = 0; i < palabras.length && trozos.length < MAXIMO_TROZOS_BUSQUEDA; i++) {
+    var p = palabras[i], pl = sinTildes(p).replace(/[.,;:]+$/, ''), sig = palabras[i + 1], m, a, d, n, t;
+    var trozo = { texto: '', dias: [], rangos: [], importe: null, etiqueta: '' };
+    // «150 €», «150 euros»: el símbolo puede ir pegado o separado
+    var conEuro = /€$/.test(p) || /^(€|eur|euros?)$/i.test(sig || '');
+    var numero = p.replace(/€$/, '');
+    if (pl === 'hoy' || pl === 'ayer') {
+      var x = new Date(hoy); if (pl === 'ayer') x.setDate(x.getDate() - 1);
+      trozo.dias = [fechaLocalIso(x)]; trozo.etiqueta = pl + ' (' + fecha(trozo.dias[0]) + ')';
+    } else if ((MESES_BUSQUEDA[pl] || MESES_CORTOS[pl]) && sig && (anioDe(sinTildes(sig) === 'de' ? palabras[i + 2] || '' : sig))) {
+      // «noviembre 2026», «nov 2026», «noviembre de 2026»
+      var conDe = sinTildes(sig) === 'de'; m = MESES_BUSQUEDA[pl] || MESES_CORTOS[pl]; a = anioDe(conDe ? palabras[i + 2] : sig);
+      i += conDe ? 2 : 1;
+      trozo.rangos = [[isoDia(a, m, 1), mesSiguiente(a, m)]]; trozo.etiqueta = mesEnLetra(m) + ' de ' + a;
+    } else if (MESES_BUSQUEDA[pl]) {
+      // «noviembre» sola: el último noviembre que ya ha llegado. Vale también como palabra (un nombre como «Julio»).
+      m = MESES_BUSQUEDA[pl]; a = m > mesHoy ? anio - 1 : anio;
+      trozo.rangos = [[isoDia(a, m, 1), mesSiguiente(a, m)]]; trozo.texto = textoDe(p); trozo.etiqueta = mesEnLetra(m) + ' de ' + a + ' o la palabra «' + trozo.texto + '»';
+    } else if ((m = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})$/.exec(p)) && diaValido(anioDe(m[3]) || 0, +m[2], +m[1])) {
+      trozo.dias = [isoDia(anioDe(m[3]), +m[2], +m[1])]; trozo.texto = textoDe(p); trozo.etiqueta = 'el ' + fecha(trozo.dias[0]);
+    } else if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(p)) && diaValido(+m[1], +m[2], +m[3])) {
+      trozo.dias = [isoDia(+m[1], +m[2], +m[3])]; trozo.etiqueta = 'el ' + fecha(trozo.dias[0]);
+    } else if ((m = /^(\d{1,2})[\/\-](\d{1,2})$/.exec(p)) && diaValido(anio, +m[2], +m[1]) && +m[2] <= 12) {
+      // «15/11» sin año: de este año o del anterior (en enero se busca a menudo lo de diciembre)
+      trozo.dias = [isoDia(anio, +m[2], +m[1])]; if (diaValido(anio - 1, +m[2], +m[1])) trozo.dias.push(isoDia(anio - 1, +m[2], +m[1]));
+      trozo.texto = textoDe(p); trozo.etiqueta = 'el ' + m[1].padStart(2, '0') + '/' + m[2].padStart(2, '0') + ' (de ' + anio + ' o de ' + (anio - 1) + ')';
+    } else if ((m = /^(\d{1,2})[\/\-](\d{4})$/.exec(p)) && +m[1] >= 1 && +m[1] <= 12 && anioDe(m[2])) {
+      trozo.rangos = [[isoDia(+m[2], +m[1], 1), mesSiguiente(+m[2], +m[1])]]; trozo.texto = textoDe(p); trozo.etiqueta = mesEnLetra(+m[1]) + ' de ' + m[2];
+    } else if ((m = /^([<>])=?(.+?)€?$/.exec(p)) && leerImporte(m[2]) !== null) {
+      n = leerImporte(m[2]); trozo.importe = { op: m[1] === '>' ? 'gte' : 'lte', valor: n };
+      trozo.etiqueta = 'importe de ' + euros(n) + (m[1] === '>' ? ' o más' : ' o menos');
+    } else if ((n = leerImporte(numero)) !== null && (conEuro || /,/.test(numero))) {
+      // con € o con coma decimal: es un importe seguro
+      if (conEuro && !/€$/.test(p)) i += 1;
+      trozo.importe = { op: 'eq', valor: n }; trozo.etiqueta = 'importe de ' + euros(n);
+    } else if ((n = leerImporte(p)) !== null) {
+      // «150», «150.50», «1.234», «722457», «2026»: número del documento, referencia… o importe; «2026» también el año
+      // Un año no se busca además como importe, ni un número de 6 cifras o más (una referencia del viaje no es un total):
+      // para buscar esos importes, con coma o con €.
+      t = textoDe(p); trozo.texto = t;
+      a = /^\d{4}$/.test(p) ? anioDe(p) : null;
+      if (a) trozo.rangos = [[isoDia(a, 1, 1), isoDia(a + 1, 1, 1)]];
+      else if (n < 100000) trozo.importe = { op: 'eq', valor: n };
+      trozo.etiqueta = '«' + t + '»' + (a ? ' o el año ' + a : '') + (trozo.importe ? ' o un importe de ' + euros(n) : '');
+    } else {
+      t = textoDe(p);
+      if (!t || (PALABRAS_VACIAS.indexOf(sinTildes(t)) >= 0 && palabras.length > 1)) continue;
+      trozo.texto = t; trozo.etiqueta = '«' + t + '»';
+    }
+    trozos.push(trozo);
+  }
+  return trozos;
+}
+// Un trozo -> la condición para la base de datos («esto O esto O esto»); los trozos se juntan con Y (varios .or())
+function condicionTrozo(tabla, trozo) {
+  var c = [];
+  if (trozo.texto) {
+    var t = limpiarBusqueda(trozo.texto);
+    if (t) TEXTO_BUSQUEDA[tabla].forEach(function (col) { c.push(col + '.ilike.%' + t + '%'); });
+  }
+  trozo.dias.forEach(function (d) {
+    c.push('fecha.eq.' + d);
+    c.push('and(creado_en.gte.' + inicioDiaLocal(d) + ',creado_en.lt.' + inicioDiaLocal(diaSiguiente(d)) + ')');
+  });
+  trozo.rangos.forEach(function (r) {
+    c.push('and(fecha.gte.' + r[0] + ',fecha.lt.' + r[1] + ')');
+    c.push('and(creado_en.gte.' + inicioDiaLocal(r[0]) + ',creado_en.lt.' + inicioDiaLocal(r[1]) + ')');
+  });
+  if (trozo.importe) IMPORTES_BUSQUEDA[tabla].forEach(function (col) { c.push(col + '.' + trozo.importe.op + '.' + trozo.importe.valor.toFixed(2)); });
+  return c.join(',');
+}
+function aplicarBusqueda(q, tabla, texto) {
+  interpretarBusqueda(texto).forEach(function (trozo) { var c = condicionTrozo(tabla, trozo); if (c) q = q.or(c); });
+  return q;
+}
+// Lo que se ha entendido, para enseñarlo debajo de la búsqueda: «Busca: el 15/11/2026 y «vertex»»
+function explicarBusqueda(texto) {
+  var trozos = interpretarBusqueda(texto);
+  if (!trozos.length) return '';
+  var conFecha = trozos.some(function (x) { return x.dias.length || x.rangos.length; });
+  return 'Busca: ' + trozos.map(function (x) { return x.etiqueta; }).join(' y ') +
+    (trozos.length > 1 ? ' (todo a la vez)' : '') + '.' + (conFecha ? ' Las fechas valen por la fecha del documento o por el día en que se subió.' : '');
+}
 function cargarTabla(s) {
   var desde = (s.pagina - 1) * 50;
   var f = { tabla: s.vista, empresa: s.todasEmpresas ? '' : s.empresa, sentido: s.sentido, filtro: s.filtro, buscar: s.buscar, periodo: s.periodo,
@@ -1347,21 +1542,42 @@ function vInicio(v, d) {
 
   // 4b) Lo último que ha llegado
   // Primero el nombre del archivo; en cuanto se sabe qué es, lo que se reconoce ("Almacenes Ejemplo · albarán 12345 · 16/11"). El ID, en pequeño.
-  var listaUltimos = h('ul', { class: 'ultimos' }, d.ultimos.map(function (x) {
-    var visto = DOCUMENTOS_VISTOS[x.id];
-    return h('li', { 'data-id': x.id }, [h('button', { type: 'button', class: 'ultimo-nombre', title: 'Abrir este documento', 'data-foco': 'ultimo-' + x.id, onclick: function () { abrirDocumento(x.id); } }, [
-      cajaMiniatura(/^REV-/.test(x.id) ? 'revision' : 'documentos', x.id),
-      h('span', { class: 'ultimo-archivo' + (visto ? ' con-nombre' : '') }, visto ? nombreDocumento(visto.hoja, visto.fila) : x.archivo || ''), h('small', { class: 'id-doc' }, x.id)]),
-      h('span', { class: 'ultimo-empresa' }, x.empresa), pillEstado(x.estado), h('span', { class: 'ultimo-fecha' }, fecha(x.fecha))]);
-  }));
-  buscarDocumentos(d.ultimos.map(function (x) { return x.id; })).then(function (vistos) {
-    [].forEach.call(listaUltimos.children, function (li) {
-      var v = vistos[li.getAttribute('data-id')], hueco = li.querySelector('.ultimo-archivo');
-      if (v && hueco) { hueco.textContent = nombreDocumento(v.hoja, v.fila); hueco.classList.add('con-nombre'); }
+  // (9-dic-2026, petición de la persona) Separado por dónde ha llegado: un día con muchas fotos ya no deja fuera lo del correo
+  // (panel_llegadas, supabase/llegadas.sql). Sin esa función en la base de datos, la lista de siempre.
+  function listaUltimos(lista, conHora) {
+    var ul = h('ul', { class: 'ultimos' }, lista.map(function (x) {
+      var hoja = x.hoja === 'tickets' ? 'tickets' : /^REV-/.test(x.id) || x.hoja === 'revision' ? 'revision' : 'documentos', visto = DOCUMENTOS_VISTOS[x.id];
+      var cuando = conHora && x.hora ? horaDeLlegada(x.hora) : fecha(x.fecha);
+      return h('li', { 'data-id': x.id }, [h('button', { type: 'button', class: 'ultimo-nombre', title: 'Abrir este documento', 'data-foco': 'ultimo-' + x.id,
+        onclick: function () { abrirDocumento(x.id, hoja === 'tickets' ? 'tickets' : undefined); } }, [
+        cajaMiniatura(hoja, x.id),
+        h('span', { class: 'ultimo-archivo' + (visto ? ' con-nombre' : '') }, visto ? nombreDocumento(visto.hoja, visto.fila) : x.archivo || ''), h('small', { class: 'id-doc' }, x.id)]),
+        h('span', { class: 'ultimo-empresa' }, x.empresa), pillEstado(x.estado), h('span', { class: 'ultimo-fecha' }, cuando)]);
+    }));
+    buscarDocumentos(lista.map(function (x) { return x.id; })).then(function (vistos) {
+      [].forEach.call(ul.children, function (li) {
+        var v = vistos[li.getAttribute('data-id')], hueco = li.querySelector('.ultimo-archivo');
+        if (v && hueco) { hueco.textContent = nombreDocumento(v.hoja, v.fila); hueco.classList.add('con-nombre'); }
+      });
     });
-  });
-  derecha.appendChild(h('section', { class: 'bloque grupo-lista' }, [h('h2', { class: 'rotulo-grupo' }, 'Lo último que ha llegado'), d.ultimos.length ? listaUltimos : h('p', { class: 'vacio' }, 'Aún no ha llegado ningún documento.')]));
-  ponerMiniaturas(listaUltimos);
+    return ul;
+  }
+  var bloqueUltimos;
+  if (d.llegadas) {
+    var porCorreo = listaUltimos(d.llegadas.correo, true), deCasa = listaUltimos(d.llegadas.casa, true);
+    bloqueUltimos = h('section', { class: 'bloque grupo-lista llegadas' }, [h('h2', { class: 'rotulo-grupo' }, 'Lo último que ha llegado'),
+      h('h3', { class: 'rotulo-llegada', id: 'llegadas-correo' }, 'Por correo'),
+      d.llegadas.correo.length ? porCorreo : h('p', { class: 'vacio' }, 'Todavía no ha llegado nada por correo.'),
+      h('h3', { class: 'rotulo-llegada', id: 'llegadas-casa' }, 'Subido desde el panel o la carpeta'),
+      d.llegadas.casa.length ? deCasa : h('p', { class: 'vacio' }, 'Todavía no se ha subido nada.'),
+      seccionVisible('todo') ? h('button', { type: 'button', class: 'boton enlace suelto', 'data-foco': 'ir-todo', onclick: function () { irA('todo'); } }, 'Ver todo lo que ha entrado, por días') : null]);
+    porCorreo.setAttribute('aria-labelledby', 'llegadas-correo'); deCasa.setAttribute('aria-labelledby', 'llegadas-casa');
+  } else {
+    var ul = listaUltimos(d.ultimos, false);
+    bloqueUltimos = h('section', { class: 'bloque grupo-lista' }, [h('h2', { class: 'rotulo-grupo' }, 'Lo último que ha llegado'), d.ultimos.length ? ul : h('p', { class: 'vacio' }, 'Aún no ha llegado ningún documento.')]);
+  }
+  derecha.appendChild(bloqueUltimos);
+  ponerMiniaturas(bloqueUltimos);
 
   // 5) Herramientas secundarias, agrupadas y según el rol: el Excel para la gestoría y las secciones de consulta; para el
   //    administrador, además, Administración (usuarios, historial y coste de la IA)
@@ -1691,7 +1907,8 @@ function barraFiltros(v, d, opcionesEstado) {
       clearTimeout(temporizadorBusqueda); S.todasEmpresas = e === null; if (e !== null) S.empresa = e; S.pagina = 1; cargar(true);
     } }, e || 'Todas');
   }));
-  var buscar = h('input', { id: 'busquedaTabla', type: 'search', maxlength: '100', 'aria-label': 'Buscar', 'data-foco': 'buscar', placeholder: S.vista === 'albaranes' ? 'Buscar número, referencia, cliente, nombre, matrícula…' : 'Buscar número, nombre, NIF, matrícula…' });
+  var buscar = h('input', { id: 'busquedaTabla', type: 'search', maxlength: '100', 'aria-label': 'Buscar', 'aria-describedby': 'comoSeBusca', 'data-foco': 'buscar',
+    placeholder: S.vista === 'albaranes' ? 'Número, referencia del viaje, cliente, fecha (15/11), importe (150,50)…' : 'Número, nombre, NIF, fecha (15/11), importe (150,50)…' });
   buscar.value = S.buscar;
   buscar.addEventListener('input', function () { S.buscar = buscar.value; S.pagina = 1; ++secuenciaCarga; clearTimeout(temporizadorBusqueda); temporizadorBusqueda = setTimeout(function () { cargar(true, true); }, 350); });
   var estado = h('select', { 'aria-label': 'Estado', 'data-foco': 'sel-estado' }, opcionesEstado.map(function (o) { return h('option', { value: o[0] }, o[1]); }));
@@ -1729,9 +1946,11 @@ function barraFiltros(v, d, opcionesEstado) {
   v.appendChild(h('div', { class: 'herramientas' }, [
     h('div', { class: 'fila-herramientas' }, [sentidos, h('span', { class: 'sub consejos' },
       (MINIATURAS ? 'Deja el ratón sobre una miniatura para verla en grande · barra espaciadora: vista rápida · ' : '') + 'Ctrl+K: buscar en todo')]),
-    h('div', { class: 'fila-herramientas' }, [empresas, botonExcelLista(d)]),
+    h('div', { class: 'fila-herramientas' }, [empresas, controlesVista(), botonExcelLista(d)]),
     h('div', { class: 'fila-herramientas' }, [buscar, h('label', { class: 'campo-corto' }, ['Estado', estado]), h('label', { class: 'campo-corto' }, ['Fecha', periodo]), cliente, limpiar,
       h('span', { class: 'contador', id: 'contador' })])]));
+  // (9-dic-2026) Lo que se ha entendido de la búsqueda («Busca: el 15/11/2026 y «vertex»»): así se sabe por qué sale lo que sale
+  v.appendChild(h('p', { class: 'sub como-se-busca', id: 'comoSeBusca', hidden: limpiarBusqueda(S.buscar || '') ? null : 'hidden' }, explicarBusqueda(S.buscar || '')));
   var sinTipo = (cuentas[''] || 0) - (cuentas.recibidos || 0) - (cuentas.emitidos || 0);
   if (sinTipo > 0) v.appendChild(h('p', { class: 'sub' }, sinTipo + (tablaVista === 'facturas' ? ' factura(s)' : ' albarán(es)') +
     (tablaVista === 'facturas' ? ' sin indicar si son emitidas o recibidas' : ' sin indicar si son emitidos o recibidos') + ': solo salen en "' + nombreSentido(tablaVista, '') + '".'));
@@ -1766,8 +1985,8 @@ function cargarTodo(s) {
       : q.gte('creado_en', inicioDiaLocal(iso)).order('creado_en', { ascending: false }).limit(MAXIMO_TODO);
   }
   return Promise.all([
-    consulta(rango(sb.from('facturas').select('id_doc,empresa,tipo_factura,num_factura,fecha,nombre,total,estado,creado_en'), 'fecha')),
-    consulta(rango(sb.from('albaranes').select(COLUMNAS_NOMBRE_ALBARAN + ',empresa,va_con,creado_en'), 'fecha')),
+    consulta(rango(sb.from('facturas').select('id_doc,empresa,tipo_factura,num_factura,fecha,nombre,total,estado,creado_en,matricula'), 'fecha')),
+    consulta(rango(sb.from('albaranes').select(COLUMNAS_NOMBRE_ALBARAN + ',empresa,va_con,creado_en,referencia_facturacion,matricula'), 'fecha')),
     consulta(rango(sb.from('tickets').select('*'), 'fecha')),
     consulta(rango(sb.from('revision').select('*'), 'fecha_alta'))
   ]).then(function (rs) {
@@ -1798,29 +2017,32 @@ function vTodo(v, d) {
   v.appendChild(h('div', { class: 'tarjeta herramientas' }, [h('div', { class: 'fila-herramientas' }, [
     h('div', { class: 'grupo-botones', role: 'group', 'aria-label': 'Ordenar por' }, [boton('subida', 'Por el día en que se subió'), boton('documento', 'Por la fecha que pone el documento')]),
     h('label', { class: 'campo-corto' }, ['Periodo', periodo]),
-    h('span', { class: 'contador', id: 'contador', role: 'status' }, d.filas.length + (d.filas.length === 1 ? ' documento' : ' documentos') + (dias ? ' en ' + dias + (dias === 1 ? ' día' : ' días') : ''))])]));
+    h('span', { class: 'contador', id: 'contador', role: 'status' }, d.filas.length + (d.filas.length === 1 ? ' documento' : ' documentos') + (dias ? ' en ' + dias + (dias === 1 ? ' día' : ' días') : ''))]),
+    h('div', { class: 'fila-herramientas' }, [controlesVista()])]));
   if (d.recortado) v.appendChild(h('p', { class: 'sub', role: 'note' }, 'Hay más documentos de los que caben aquí: elige un periodo más corto para verlos todos.'));
   if (porDocumento) v.appendChild(h('p', { class: 'sub', role: 'note' }, 'Los documentos sin fecha no salen aquí: míralos «por el día en que se subió».'));
   var titulos = { facturas: 'Factura', albaranes: 'Albarán', tickets: 'Ticket', revision: 'Por clasificar' };
   var caja = h('div', { class: 'tabla' }); v.appendChild(caja);
-  tabla(caja, [{ t: 'Documento', largo: 1 }, 'Tipo', 'Fecha del documento', 'Subido', 'Estado'], d.filas.map(function (x) {
+  var cuadricula = enMiniaturas();
+  tabla(caja, [{ t: tituloPrimeraColumna('Documento'), largo: 1 }, 'Tipo', 'Fecha del documento', 'Subido', 'Estado'], d.filas.map(function (x) {
     var f = x.f, tipo = x.hoja === 'albaranes' ? (esOrdenDeCarga(f) ? 'Orden de carga' : f.estado === 'Anexo' ? 'Albarán (en un pack)' : 'Albarán') : titulos[x.hoja];
     return { clave: x.hoja + '|' + f.id_doc, mini: { hoja: x.hoja, id: f.id_doc, huella: f.hash_sha256 }, dia: x.dia, porRevisar: porMirar(f),
       tituloFicha: tipo.toLowerCase(), abrir: function () { abrirDesdeHistorial({ hoja: x.hoja, id_doc: f.id_doc, empresa: f.empresa }); },
-      celdas: [etiquetaDocumento(x.hoja, f, f.id_doc, true), tipo, fecha(x.documento) || '—', x.subido ? fechaHora(x.subido) : '—',
+      celdas: [celdaComo(x.hoja, f, f.id_doc, etiquetaDocumento(x.hoja, f, f.id_doc, true), cuadricula), tipo, fecha(x.documento) || '—', x.subido ? fechaHora(x.subido) : '—',
         pillEstado(f.estado || (x.hoja === 'revision' ? 'Por clasificar' : ''))] };
-  }), 'documento', 'Todos los documentos por días');
+  }), 'documento', 'Todos los documentos por días', { cuadricula: cuadricula });
 }
 function vFacturas(v, d) {
   barraFiltros(v, d, [['Activos', 'Todas las válidas'], ['Revisar', 'A revisar'], ['Procesado', 'Procesadas'], ['Descartado', 'Descartadas'], ['Duplicado', 'Duplicadas'], ['', 'Todo el historial']]);
   document.getElementById('contador').textContent = contadorTabla(d, S.sentido ? 'facturas ' + nombreSentido('facturas', S.sentido).toLowerCase() : 'facturas');
   var c = document.getElementById('cuerpo'), conTipo = !S.sentido;
   var quien = S.sentido === 'emitidos' ? 'Cliente' : S.sentido === 'recibidos' ? 'Proveedor' : 'Cliente / proveedor';
-  tabla(c, ['Nº factura', 'Fecha', { t: quien, largo: 1 }, 'Empresa'].concat(conTipo ? ['Tipo'] : [], [{ t: 'Total', num: 1 }, 'Vence', 'Estado']), d.filas.map(function (f) {
+  var cuadricula = enMiniaturas();
+  tabla(c, [tituloPrimeraColumna('Nº factura'), 'Fecha', { t: quien, largo: 1 }, 'Empresa'].concat(conTipo ? ['Tipo'] : [], [{ t: 'Total', num: 1 }, 'Vence', 'Estado']), d.filas.map(function (f) {
     return { clave: f.empresa + '|' + f.id_doc, mini: { hoja: 'facturas', id: f.id_doc }, porRevisar: porMirar(f), dia: texto(f.fecha).slice(0, 10), abrir: function () { ficha('Factura', f, { empresa: f.empresa, hoja: 'facturas' }); },
-      celdas: [numeroOSinNumero(f.num_factura, f.id_doc), fecha(f.fecha), f.nombre, f.empresa].concat(conTipo ? [f.tipo_factura || 'Sin indicar'] : [],
+      celdas: [celdaComo('facturas', f, f.id_doc, numeroOSinNumero(f.num_factura, f.id_doc), cuadricula), fecha(f.fecha), f.nombre, f.empresa].concat(conTipo ? [f.tipo_factura || 'Sin indicar'] : [],
         [{ t: euros(f.total), num: 1 }, vence(f.fecha_vencimiento), pillEstado(f.estado)]) };
-  }), 'Factura');
+  }), 'Factura', null, { cuadricula: cuadricula });
   paginacion(c, d);
 }
 // Número del albarán y, si es el principal de un pack, cuántos papeles lleva dentro ("+ 3 papeles")
@@ -1830,8 +2052,8 @@ function numeroOSinNumero(numero, id) {
 }
 // desplegable (30-nov-2026, petición de la persona): en la lista de albaranes la etiqueta «+ 2 papeles» se puede pulsar y
 // enseña debajo de la fila los papeles del viaje, uno a uno (desplegarPack). En las demás listas es solo una etiqueta.
-function numeroConPack(f, anexos, desplegable) {
-  var numero = numeroOSinNumero(f.num_albaran, f.id_doc);
+function numeroConPack(f, anexos, desplegable, etiqueta) {
+  var numero = etiqueta || numeroOSinNumero(f.num_albaran, f.id_doc);      // etiqueta (9-dic-2026): el dato elegido en «Nombre»
   if (esOrdenDeCarga(f)) return h('span', { class: 'numero-pack' }, [numero, ' ', h('span', { class: 'pill', title: 'No es un albarán: no espera factura' }, 'Orden de carga')]);
   if (!anexos || !anexos.length) return numero;
   var cuantos = anexos.length + (anexos.length === 1 ? ' papel' : ' papeles');
@@ -2033,15 +2255,16 @@ function vAlbaranes(v, d) {
       });
     }));
   }
-  tabla(c, ['Nº albarán', 'Fecha', { t: quien, largo: 1 }, 'Empresa'].concat(conTipo ? ['Tipo'] : [], ['Ruta', { t: 'Importe', num: 1 }, 'Factura']), d.filas.map(function (f) {
+  var cuadricula = enMiniaturas();
+  tabla(c, [tituloPrimeraColumna('Nº albarán'), 'Fecha', { t: quien, largo: 1 }, 'Empresa'].concat(conTipo ? ['Tipo'] : [], ['Ruta', { t: 'Importe', num: 1 }, 'Factura']), d.filas.map(function (f) {
     return { clave: f.empresa + '|' + f.id_doc, mini: { hoja: 'albaranes', id: f.id_doc }, porRevisar: porMirar(f), dia: texto(f.fecha).slice(0, 10), abrir: function () { ficha('Albarán', f, { empresa: f.empresa, hoja: 'albaranes' }); },
       // (30-nov-2026) Primero quién encarga el porte (casilla Cliente) y, en pequeño, la empresa que figura en el papel
-      celdas: [numeroConPack(f, (d.anexos || {})[f.empresa + '|' + f.id_doc], true), fecha(f.fecha),
+      celdas: [numeroConPack(f, (d.anexos || {})[f.empresa + '|' + f.id_doc], true, cuadricula || modoActual() !== 'nombre' ? celdaComo('albaranes', f, f.id_doc, null, cuadricula) : null), fecha(f.fecha),
         texto(f.cliente).trim() ? h('span', { title: 'Cliente que encarga el porte y, en pequeño, la empresa que figura en el papel' },
           [h('b', {}, texto(f.cliente).trim()), f.nombre ? h('span', { class: 'id-doc' }, texto(f.nombre)) : null]) : f.nombre, f.empresa].concat(conTipo ? [f.tipo_albaran || 'Sin indicar'] : [],
         [[f.origen, f.destino].filter(Boolean).join(' → '), { t: euros(f.importe), num: 1 },
         f.factura_vinculada ? pillFactura(f) : f.estado_factura === 'PENDIENTE DE FACTURA' ? pillEsperaFactura(f) : pillVaCon(f)]) };
-  }), 'Albarán');
+  }), 'Albarán', null, { cuadricula: cuadricula });
   prepararPacksDeLaLista(c, d.filas);            // (30-nov-2026) packs desplegables y arrastrar un albarán a otro
   if (vanCon.length) buscarDocumentos(vanCon.map(function (x) { return x[1]; }), ['albaranes']).then(function (vistos) {
     vanCon.forEach(function (x) {
@@ -2392,7 +2615,8 @@ function vTickets(v, d) {
   v.appendChild(h('div', { class: 'herramientas' }, [pestanas,
     h('div', { class: 'fila-herramientas' }, [h('div', {}, [h('div', { class: 'sub' }, 'Total de ' + grupo[1].toLowerCase()),
       h('div', { class: 'total-grande' }, euros(sumaTotal(lista)) + ' · ' + lista.length + ' ticket' + (lista.length === 1 ? '' : 's'))]), h('div', { class: 'descarga-directa' }, [excel, estadoX])]),
-    h('div', { class: 'fila-herramientas' }, [selectorGas, h('label', { class: 'campo-corto' }, ['Fecha', periodo]), h('label', { class: 'campo-corto' }, ['Estado', estado])])]));
+    h('div', { class: 'fila-herramientas' }, [selectorGas, h('label', { class: 'campo-corto' }, ['Fecha', periodo]), h('label', { class: 'campo-corto' }, ['Estado', estado])]),
+    h('div', { class: 'fila-herramientas' }, [controlesVista()])]));
   if (grupo[0] === 'gasolina') v.appendChild(h('p', { class: 'sub' }, [S.gasTck === 'otras' ? 'Gasolineras que no son ' + NOMBRE_GASOLINERA_TABLA + ': no se comparan con la tabla de precios. ' : '',
     'Sin empresa = fondo común: cada ticket pasa solo a su empresa cuando llega la factura de la gasolinera. También se ven en ',
     h('button', { type: 'button', class: 'boton enlace', 'data-foco': 'ir-combustible', onclick: function () { irA('combustible'); } }, 'Combustible'), ', comparados con la tabla de precios.']));
@@ -2404,10 +2628,10 @@ function vTickets(v, d) {
 
   // Por AÑO y, dentro, por MES (lo más reciente primero; el último mes, abierto)
   var columnas = grupo[0] === 'gasolina'
-    ? ['Fecha', { t: 'Estación', largo: 1 }, 'Matrícula', { t: 'Litros', num: 1 }, { t: 'Total', num: 1 }, 'Empresa', 'Estado']
-    : ['Fecha', { t: 'Comercio', largo: 1 }].concat(grupo[0] === 'otros' ? ['Tipo'] : [], [{ t: 'Total', num: 1 }, { t: 'IVA', num: 1 }, 'Pago', 'Estado']);
+    ? [tituloPrimeraColumna('Fecha'), { t: 'Estación', largo: 1 }, 'Matrícula', { t: 'Litros', num: 1 }, { t: 'Total', num: 1 }, 'Empresa', 'Estado']
+    : [tituloPrimeraColumna('Fecha'), { t: 'Comercio', largo: 1 }].concat(grupo[0] === 'otros' ? ['Tipo'] : [], [{ t: 'Total', num: 1 }, { t: 'IVA', num: 1 }, 'Pago', 'Estado']);
   function fila(t) {
-    var comunes = [t.fecha ? fecha(t.fecha) : '—'];
+    var comunes = [celdaComo('tickets', t, t.id_doc, t.fecha ? fecha(t.fecha) : '—', enMiniaturas())];
     var mini = { hoja: 'tickets', id: t.id_doc, huella: t.hash_sha256 };
     if (grupo[0] === 'gasolina') return { clave: 'tck-' + t.id_doc, mini: mini, porRevisar: porMirar(t), abrir: function () { fichaTicket(t); }, celdas: comunes.concat([
       (S.gasTck === 'otras' ? [t.comercio, t.estacion].filter(Boolean).join(' · ') : t.estacion || t.comercio) || '—', t.matricula || '—', { t: litros(t.litros), num: 1 },
@@ -2428,7 +2652,7 @@ function vTickets(v, d) {
       var caja = h('details', { class: 'mes-tickets' }, [h('summary', {}, [h('span', { class: 'mes-nombre' }, nombreMes(k)),
         h('span', { class: 'mes-dato' }, delMes.length + ' ticket' + (delMes.length === 1 ? '' : 's') + ' · ' + euros(sumaTotal(delMes)))])]);
       if (ia === 0 && im === 0) caja.open = true;
-      tabla(caja, columnas, delMes.map(function (t) { var f = fila(t); f.dia = texto(t.fecha).slice(0, 10); return f; }), 'Ticket', 'Tickets de ' + nombreMes(k));
+      tabla(caja, columnas, delMes.map(function (t) { var f = fila(t); f.dia = texto(t.fecha).slice(0, 10); return f; }), 'Ticket', 'Tickets de ' + nombreMes(k), { cuadricula: enMiniaturas() });
       bloque.appendChild(caja);
     });
     v.appendChild(bloque);
@@ -2670,23 +2894,29 @@ function tarjetaEmpresasNuevas(v, lista) {
   });
   if (!orden.length) return;
   var total = orden.reduce(function (n, k) { return n + empresas[k].facturas.length; }, 0);
+  var hechas = {};                 // facturas ya dadas por revisadas desde esta ventana (al volver de una ficha no salen otra vez)
   function abrir() {
+    orden.forEach(function (k) { empresas[k].facturas = empresas[k].facturas.filter(function (f) { return !hechas[f.x.empresa + '|' + f.x.id]; }); });
     var casillas = [];
     var listaEmpresas = h('ul', { class: 'lista-lote' }, orden.map(function (k, i) {
       var e = empresas[k], sueltas = e.facturas.filter(function (f) { return !f.otros.length; });
       var casilla = h('input', { type: 'checkbox', id: 'empresaNueva' + i, disabled: sueltas.length ? null : 'disabled' });
-      casillas.push([casilla, sueltas]);
-      return h('li', {}, [
+      var item = h('li', {});
+      casillas.push([casilla, sueltas, item]);
+      return item;
+    }));
+    orden.forEach(function (k, i) {
+      var e = empresas[k], casilla = casillas[i][0], item = casillas[i][2];
+      [
         h('label', { class: 'empresa-nueva', for: 'empresaNueva' + i }, [casilla, h('b', {}, e.nombre), ' · ' + (e.facturas.length === 1 ? '1 factura' : e.facturas.length + ' facturas')]),
         h('ul', {}, e.facturas.map(function (f) {
           var x = f.x;
           return h('li', {}, [
-            h('span', { class: 'nombre-doc' }, ['factura ' + (x.numero || 'sin número') + ' · ' + (fecha(x.fecha) || 'sin fecha') + (x.total === null || x.total === undefined ? '' : ' · ' + euros(x.total)) + ' · ' + x.empresa,
-              h('small', { class: 'id-doc' }, x.id)]), ' ',
+            documentoDeGrupo('facturas', { num_factura: x.numero, fecha: x.fecha, total: x.total, nombre: x.nombre, empresa: x.empresa }, x.id, x.empresa), ' · ' + x.empresa + ' ',
             f.otros.length ? h('span', { class: 'pill aviso' }, 'Se queda por revisar') : h('span', { class: 'pill ok' }, 'Se da por revisada'),
             f.otros.length ? h('span', { class: 'nota-lote' }, ' Lleva además: ' + f.otros.join('; ')) : null]);
-        }))]);
-    }));
+        }))].forEach(function (hijo) { item.appendChild(hijo); });
+    });
     var estado = h('span', { class: 'lote-estado', role: 'status' });
     var hacer = h('button', { type: 'button', class: 'boton revisar', id: 'aceptarEmpresasNuevas', onclick: async function () {
       var facturas = [];
@@ -2694,18 +2924,38 @@ function tarjetaEmpresasNuevas(v, lista) {
       if (!facturas.length) { estado.textContent = 'Marca primero las empresas que conoces.'; return; }
       if (!await confirmar('¿Dar por revisadas ' + (facturas.length === 1 ? 'la factura' : 'las ' + facturas.length + ' facturas') + ' de las empresas marcadas?\n\nA partir de ahora el programa ya no parará las facturas de esas empresas por ser nuevas. Marca solo empresas que conoces.',
         { si: 'Sí, las conozco', focoEnNo: true })) return;
+      var marcadas = casillas.filter(function (c) { return c[0].checked; });
       hacer.disabled = true; casillas.forEach(function (c) { c[0].disabled = true; });
       enCadena(facturas, function (f) {
         return rpc('panel_guardar_ficha', { p_empresa: f.x.empresa, p_hoja: 'facturas', p_id: f.x.id, p_cambios: {}, p_esperados: { estado: 'Revisar' }, p_revisar: true });
       }, function (i, n) { estado.textContent = 'Guardando ' + i + ' de ' + n + '…'; }).then(function (r) {
-        cerrarModal();
-        return finDelLote(r, r.bien.length === 1 ? 'factura dada por revisada' : 'facturas dadas por revisadas');
+        // (9-dic-2026, petición de la persona) La ventana YA NO SE CIERRA: los clientes hechos quedan marcados «Hecho» y se
+        // puede seguir con los demás. La lista de detrás se pone al día sola.
+        r.bien.forEach(function (f) { hechas[f.x.empresa + '|' + f.x.id] = true; });
+        marcadas.forEach(function (c) {
+          var todas = c[1].every(function (f) { return r.bien.indexOf(f) >= 0; });
+          c[0].checked = false;
+          if (todas) { c[2].classList.add('hecho'); c[1] = []; var l = c[2].querySelector('label'); if (l) l.appendChild(h('span', { class: 'pill ok' }, 'Hecho')); }
+          else c[1] = c[1].filter(function (f) { return r.bien.indexOf(f) < 0; });
+        });
+        casillas.forEach(function (c) { c[0].disabled = c[1].length ? false : true; });
+        var quedan = casillas.some(function (c) { return c[1].length; });
+        hacer.disabled = !quedan;
+        estado.textContent = r.bien.length + (r.bien.length === 1 ? ' factura dada por revisada.' : ' facturas dadas por revisadas.') +
+          (r.mal.length ? ' ' + (r.mal.length === 1 ? 'Una no se ha podido hacer' : r.mal.length + ' no se han podido hacer') + ': ' + r.mal.map(function (e) { return e[0].x.id + ': ' + e[1]; }).join(' · ') : '') +
+          (quedan ? ' Puedes seguir con los demás.' : ' Ya no queda ninguno. Puedes cerrar esta ventana.');
+        avisoBreve(r.bien.length + (r.bien.length === 1 ? ' factura dada por revisada' : ' facturas dadas por revisadas'), r.mal.length ? 'aviso' : null);
+        S.firmaDatos = null; cargar(false);
+        var siguiente = casillas.filter(function (c) { return !c[0].disabled; })[0];
+        (siguiente ? siguiente[0] : document.querySelector('#caja .cerrar-modal') || estado).focus();
       });
     } }, 'Conozco las marcadas: dar por revisadas sus facturas');
     abrirModal('Clientes nuevos', h('div', { class: 'empresas-nuevas-lista' }, [
       h('p', {}, 'El programa para la primera factura emitida a cada cliente nuevo. Marca SOLO los clientes que conoces: sus facturas se dan por revisadas y las siguientes ya no se pararán por este motivo.'),
       h('p', { class: 'sub' }, 'Las facturas que llevan además otro aviso (cuenta bancaria, importes, NIF…) no se tocan: siguen en Por revisar.'),
       listaEmpresas, h('div', { class: 'barra' }, [hacer, estado])]));
+    fichaActual = { titulo: 'Clientes nuevos', id: 'Clientes nuevos', abrir: abrir };
+    ponerMiniaturas(listaEmpresas);
   }
   v.appendChild(h('section', { class: 'tarjeta empresas-nuevas' }, [
     h('h2', { class: 'subtitulo' }, orden.length === 1 ? '1 cliente nuevo' : orden.length + ' clientes nuevos'),
@@ -2790,13 +3040,22 @@ function tarjetaProveedoresPorConfirmar(v) {
             { si: 'Sí, lo conozco: confirmar', focoEnNo: true })) return;
         boton.disabled = true; estado.textContent = 'Confirmando…';
         rpc('panel_confirmar_proveedor', { p_nif: g.nif, p_facturas: g.facturas.map(function (f) { return f.empresa + '|' + f.id; }) }).then(function (r) {
-          cerrarModal();
+          // (9-dic-2026, petición de la persona) La ventana YA NO SE CIERRA: este proveedor queda marcado como confirmado y
+          // se sigue con el siguiente. La lista de detrás se pone al día sola.
+          g.confirmado = true;
+          var hecho = (r && r.ya_estaba ? 'Ya estaba confirmado' : 'Confirmado') + ': el programa revisará sus facturas en uno o dos minutos.';
+          boton.replaceWith(h('span', { class: 'pill ok' }, 'Confirmado'));
+          estado.textContent = hecho; item.classList.add('hecho');
           avisoBreve((r && r.ya_estaba ? 'Ese proveedor ya estaba confirmado' : 'Proveedor confirmado') + '. El programa revisará sus facturas en uno o dos minutos; las que lleven otros avisos seguirán en Por revisar.');
-          S.firmaDatos = null;          // la lista de Por revisar no cambia todavía, pero la tarjeta sí: se repinta
+          contarQuedan();
+          S.firmaDatos = null;          // la lista de Por revisar no cambia todavía, pero la tarjeta sí: se repinta (detrás)
           cargar(false);
+          // el foco pasa al siguiente proveedor por confirmar; si no queda ninguno, a «Cerrar»
+          var siguiente = lista.querySelector('.grupo-proveedor:not(.hecho) button[data-nif]');
+          (siguiente || document.querySelector('#caja .cerrar-modal') || estado).focus();
         }, function (e) { boton.disabled = false; estado.textContent = 'No se ha confirmado: ' + mensajeError(e); });
       } }, 'Confirmar proveedor');
-      return h('li', { class: 'grupo-proveedor' }, [
+      var item = h('li', { class: 'grupo-proveedor' + (g.confirmado ? ' hecho' : '') }, [
         h('div', { class: 'cabecera-proveedor' }, [h('b', {}, nombres.join(' / ') || 'Sin nombre'), ' · NIF ', h('span', { class: 'nif' }, g.nif),
           ' · ' + (g.facturas.length === 1 ? '1 factura' : g.facturas.length + ' facturas'),
           nombres.length > 1 ? h('span', { class: 'pill aviso' }, 'Aparece con ' + nombres.length + ' nombres') : null,
@@ -2804,17 +3063,29 @@ function tarjetaProveedoresPorConfirmar(v) {
         h('p', { class: 'nota-lote' + (cuenta[1] ? ' aviso-cuenta' : '') }, cuenta[0]),
         h('ul', {}, g.facturas.map(function (f, j) {
           var p = previstos[j];
-          return h('li', {}, [etiquetaDocumento('facturas', { num_factura: f.numero, fecha: f.fecha, total: f.total, nombre: f.nombre }, f.id), ' · ' + f.empresa + ' ',
+          return h('li', {}, [documentoDeGrupo('facturas', { num_factura: f.numero, fecha: f.fecha, total: f.total, nombre: f.nombre, empresa: f.empresa }, f.id, f.empresa), ' · ' + f.empresa + ' ',
             p.bloqueos.length ? h('span', { class: 'pill aviso' }, 'Seguirá en Por revisar') : h('span', { class: 'pill ok' }, 'Pasará a procesada'),
             p.bloqueos.length ? h('span', { class: 'nota-lote' }, ' Motivo: ' + p.bloqueos.join('; ')) : null,
             p.notas.length ? h('span', { class: 'nota-lote' }, ' Notas (no paran): ' + p.notas.join('; ')) : null]);
         })),
         boton ? h('div', { class: 'barra' }, [boton, estado]) : null]);
+      return item;
     }));
+    var quedan = h('p', { class: 'lote-estado quedan-proveedores', role: 'status' });
+    function contarQuedan() {
+      var n = grupos.filter(function (g) { return !g.confirmado; }).length;
+      quedan.textContent = n ? (n === 1 ? 'Queda 1 proveedor por confirmar.' : 'Quedan ' + n + ' proveedores por confirmar.') : 'Ya no queda ningún proveedor por confirmar. Puedes cerrar esta ventana.';
+    }
+    contarQuedan();
     abrirModal('Proveedores por confirmar', h('div', { class: 'empresas-nuevas-lista' }, [
       h('p', {}, 'El programa para la primera factura de cada proveedor para que nadie cuele una factura falsa. Confirma SOLO los proveedores que conoces o has comprobado.'),
-      h('p', { class: 'sub' }, 'Al confirmar, cada factura se vuelve a revisar por separado: se quita el aviso de proveedor nuevo y se conservan todos los demás. Lo previsto se calcula aquí; lo decide el programa del ordenador.'),
-      lista]));
+      h('p', { class: 'sub' }, 'Al confirmar, cada factura se vuelve a revisar por separado: se quita el aviso de proveedor nuevo y se conservan todos los demás. Lo previsto se calcula aquí; lo decide el programa del ordenador. La ventana se queda abierta para seguir con el siguiente. Pulsa una factura para verla; desde ella, «← Volver» trae aquí.'),
+      quedan, lista]));
+    // abrir una factura desde aquí y volver: se vuelve a pedir la lista de ahora
+    fichaActual = { titulo: 'Proveedores por confirmar', id: 'Proveedores por confirmar', abrir: function () {
+      pedir().then(abrir, function (e) { avisar('No se han podido cargar los proveedores por confirmar: ' + mensajeError(e)); });
+    } };
+    ponerMiniaturas(lista);
   }
 }
 // «Pack por confirmar», por grupos: cada tarjeta es un albarán con todos los papeles que el programa cree que van con él.
@@ -2842,7 +3113,10 @@ function tarjetasDePacks(v, propuestas) {
   }
   function enlace(id, empresa) {
     ids.push(id);
-    return h('button', { type: 'button', class: 'boton enlace', 'data-doc': id, title: 'Abrir ese albarán', onclick: function () { abrirDocumento(id, 'albaranes', empresa); } }, id);
+    // (9-dic-2026) con su miniatura y su nombre (antes solo el ID); el nombre llega en cuanto se sabe
+    var nombre = h('span', { class: 'nombre-papel' }, etiquetaDocumento('albaranes', null, id));      // el nombre llega abajo (buscarDocumentos)
+    return h('button', { type: 'button', class: 'boton enlace enlace-doc', 'data-doc': id, title: 'Abrir ese albarán', onclick: function () { abrirDocumento(id, 'albaranes', empresa); } },
+      [cajaMiniatura('albaranes', id), nombre]);
   }
   caja.appendChild(h('h2', { class: 'subtitulo' }, 'Por grupos'));
   caja.appendChild(h('p', { class: 'sub' }, 'Cada tarjeta reúne los papeles que el programa cree que van con un mismo albarán. Vienen marcados los que comparten número o referencia; los de indicio flojo (solo el mismo destino, o un número parecido) vienen sin marcar. Mira los nombres, cambia las marcas si hace falta y pulsa «Van juntos».'));
@@ -2891,9 +3165,11 @@ function tarjetasDePacks(v, propuestas) {
     [].forEach.call(caja.querySelectorAll('[data-doc]'), function (e) {
       var d = vistos[e.getAttribute('data-doc')]; if (!d) return;
       estados[d.fila.id_doc] = d.fila.estado;
-      e.textContent = ''; e.appendChild(etiquetaDocumento('albaranes', d.fila, d.fila.id_doc));
+      var hueco = e.querySelector('.nombre-papel') || e;            // (9-dic-2026) solo el nombre: la miniatura se queda
+      hueco.textContent = ''; hueco.appendChild(etiquetaDocumento('albaranes', d.fila, d.fila.id_doc));
     });
   });
+  ponerMiniaturas(caja);
 }
 
 function vRevision(v, lista) {
@@ -3252,6 +3528,14 @@ function enlaceDocumento(id, hoja, fila) {
     hoja = v.hoja; fila = v.fila; nombre.textContent = ''; nombre.appendChild(etiquetaDocumento(v.hoja, v.fila, id));
   });
   return boton;
+}
+// (9-dic-2026, petición de la persona: «no deja ver ni en miniatura ni abriendo… solo te pone el nombre») Un documento
+// dentro de una ventana de grupo (proveedores, clientes nuevos): su miniatura y su nombre, y al pulsarlo se abre su ficha
+// con «← Volver a …» para regresar a la ventana del grupo (fichaActual de esa ventana).
+function documentoDeGrupo(hoja, fila, id, empresa) {
+  return h('button', { type: 'button', class: 'boton enlace enlace-doc doc-de-grupo', 'data-doc': id, title: 'Abrir este documento',
+    onclick: function (e) { e.stopPropagation(); irAOtraFicha(hoja === 'facturas' ? 'Factura' : 'Albarán', empresa, hoja, id); } },
+    [cajaMiniatura(hoja, id), etiquetaDocumento(hoja, fila, id)]);
 }
 // La factura que tiene ese número (la del mismo NIF si hay varias; si no, la de la misma empresa)
 function facturaPorNumero(numero, nif, empresa) {
@@ -4532,7 +4816,10 @@ function nombreDelDia(iso) {
   var t = d.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }) + (d.getFullYear() !== hoy.getFullYear() ? ' de ' + d.getFullYear() : '');
   return (dias === 0 ? 'Hoy, ' : dias === 1 ? 'Ayer, ' : '') + t;
 }
-function tabla(contenedor, columnas, filas, tituloFicha, nombre) {
+// opciones.cuadricula (9-dic-2026): los documentos en pequeño (miniatura y nombre), en vez de filas. Son las mismas filas de
+// siempre con otro dibujo (clase en-miniaturas): las flechas ‹ ›, la vista rápida, el teclado y el lector de pantalla siguen igual.
+function tabla(contenedor, columnas, filas, tituloFicha, nombre, opciones) {
+  var cuadricula = !!(opciones && opciones.cuadricula);
   if (!filas.length) { contenedor.appendChild(h('div', { class: 'tarjeta vacio' }, 'No hay datos que mostrar.')); return; }
   function clases(c) { return [c.num ? 'num' : '', c.largo ? 'largo' : '', c.abrir ? 'col-abrir' : ''].join(' ').trim(); }
   // (23-nov-2026, accesibilidad) Roles escritos a mano (table, row, cell...): en pantallas de hasta 1100 px cada fila se
@@ -4553,6 +4840,8 @@ function tabla(contenedor, columnas, filas, tituloFicha, nombre) {
       diaAnterior = f.dia;
     }
     var mini = f.mini ? cajaMiniatura(f.mini.hoja, f.mini.id, f.mini.huella) : null;      // la miniatura va delante, en la primera celda
+    // en miniaturas, sin imagen (o sin miniaturas en la web) va un hueco con las siglas del tipo de documento
+    if (cuadricula && f.mini && !mini) mini = h('span', { class: 'mini pedida mini-vacia', 'aria-hidden': 'true', 'data-siglas': SIGLAS_MINI[f.mini.hoja] || '' });
     if (f.abrir) {
       // (2-dic-2026) abridorFicha: para que «Adelante» pueda volver a abrir esta ficha (solo en memoria)
       var abrirFila = function () {
@@ -4582,7 +4871,7 @@ function tabla(contenedor, columnas, filas, tituloFicha, nombre) {
       tablaHtml.setAttribute('aria-labelledby', previo.id);
     } else tablaHtml.setAttribute('aria-label', NOMBRES_VISTA[S.vista] || 'Tabla');
   }
-  var envoltura = h('div', { class: 'tabla' }, tablaHtml);
+  var envoltura = h('div', { class: 'tabla' + (cuadricula ? ' en-miniaturas' : '') }, tablaHtml);
   contenedor.appendChild(envoltura); ponerMiniaturas(envoltura);
 }
 tabla.cuenta = 0;
@@ -6308,45 +6597,45 @@ function cerrarBuscador() {
   var c = capaBuscador; capaBuscador = null; c.remove();
   if (c._antes && c._antes.focus && c._antes.isConnected) c._antes.focus();
 }
-var COLUMNAS_BUSCADOR = {
-  albaranes: ['id_doc', 'num_albaran', 'nombre', 'cliente', 'referencia_facturacion', 'referencias', 'destino', 'origen', 'matricula', 'num_factura'],
-  facturas: ['id_doc', 'num_factura', 'nombre', 'nif', 'concepto', 'matricula', 'albaranes'],
-  tickets: ['id_doc', 'comercio', 'numero', 'matricula', 'concepto']
-};
+// (9-dic-2026) Qué se busca y cómo: interpretarBusqueda / aplicarBusqueda (fechas, importes, empresa, referencia…)
 var POR_TIPO_BUSCADOR = 8;                  // como mucho, estos de cada tipo (los más recientes)
 // (2-dic-2026, auditoría) Solo las columnas que hacen falta para nombrar cada resultado (antes se pedían todas: '*')
 var CAMPOS_BUSCADOR = {
-  albaranes: 'id_doc,empresa,estado,fecha,tipo_albaran,num_albaran,nombre,cliente,destino,origen,importe,clase',
-  facturas: 'id_doc,empresa,estado,fecha,tipo_factura,num_factura,nombre,total',
-  tickets: 'id_doc,empresa,estado,fecha,categoria,estacion,comercio,total,hash_sha256'
+  albaranes: 'id_doc,empresa,estado,fecha,tipo_albaran,num_albaran,nombre,cliente,destino,origen,importe,clase,referencia_facturacion,matricula',
+  facturas: 'id_doc,empresa,estado,fecha,tipo_factura,num_factura,nombre,total,matricula',
+  tickets: 'id_doc,empresa,estado,fecha,categoria,estacion,comercio,total,hash_sha256,numero,matricula'
 };
 function hayBuscador() { return ['albaranes', 'facturas', 'tickets'].some(seccionVisible); }
 function abrirBuscador() {
   if (capaBuscador || !S.rol || S.denegado) return;
   cerrarVistaRapida(); esconderMiniGrande();
   var campo = h('input', { type: 'search', id: 'campoBuscador', maxlength: '100', autocomplete: 'off', 'aria-label': 'Buscar en todos los documentos',
-    placeholder: 'Número, referencia del viaje, cliente, proveedor, matrícula…' });
+    placeholder: 'Número, referencia, cliente, empresa, fecha (15/11), importe (150,50)…' });
   var estado = h('p', { class: 'sub', role: 'status' }, 'Escribe al menos 2 letras o cifras.');
+  var entendido = h('p', { class: 'sub como-se-busca', hidden: 'hidden' });           // (9-dic-2026) qué se ha entendido de lo escrito
   var lista = h('ul', { class: 'lista-pack buscador-lista' });
   var capa = h('div', { id: 'buscadorGeneral', class: 'capa-rapida buscador', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tituloBuscador' },
     h('div', { class: 'rapida-caja buscador-caja' }, [h('div', { class: 'buscador-cab' }, [h('h2', { id: 'tituloBuscador' }, 'Buscar un documento'),
       // (2-dic-2026, auditoría) en el móvil no hay Esc: un botón para cerrar
-      h('button', { type: 'button', class: 'boton secundario buscador-cerrar', onclick: function () { cerrarBuscador(); } }, 'Cerrar')]), campo, estado, lista,
+      h('button', { type: 'button', class: 'boton secundario buscador-cerrar', onclick: function () { cerrarBuscador(); } }, 'Cerrar')]), campo, entendido, estado, lista,
       h('p', { class: 'sub rapida-teclas' }, '↑ ↓ para moverte · Intro para abrir · Esc para cerrar')]));
   var turno = 0, temporizador = null;
   function buscar() {
     var b = limpiarBusqueda(campo.value), mio = ++turno;
     lista.textContent = '';
-    if (b.length < 2) { estado.textContent = 'Escribe al menos 2 letras o cifras.'; return; }
+    if (b.length < 2) { estado.textContent = 'Escribe al menos 2 letras o cifras.'; entendido.hidden = true; return; }
+    entendido.textContent = explicarBusqueda(campo.value); entendido.hidden = !entendido.textContent;
     estado.textContent = 'Buscando…';
     // (2-dic-2026, auditoría) Antes, si una búsqueda fallaba (sin conexión, el servidor no contestaba) se contaba como «nada
     // encontrado». Ahora se distingue: fallo total (se dice y se puede reintentar), resultados PARCIALES (se dice en qué no se
     // ha podido buscar) y cero coincidencias de verdad.
     function en(tabla) {
       if (!seccionVisible(tabla)) return Promise.resolve({ tabla: tabla, filas: [], fuera: true });
-      return conLimite(consulta(sb.from(tabla).select(CAMPOS_BUSCADOR[tabla]).or(COLUMNAS_BUSCADOR[tabla].map(function (c) { return c + '.ilike.%' + b + '%'; }).join(','))
-        .order('fecha', { ascending: false, nullsFirst: false }).limit(POR_TIPO_BUSCADOR + 4))).then(function (r) {
-        return { tabla: tabla, filas: (r.data || []).filter(VIVO).slice(0, POR_TIPO_BUSCADOR).map(function (f) { return { hoja: tabla, fila: f }; }) };
+      // (9-dic-2026) cuántos hay en total (count), para ofrecer «Ver los N en Facturas/Albaranes»; Descartados y Duplicados no cuentan
+      var q = aplicarBusqueda(sb.from(tabla).select(CAMPOS_BUSCADOR[tabla], { count: 'exact' }), tabla, campo.value);
+      if (tabla !== 'tickets') q = q.not('estado', 'in', '("Descartado","Duplicado")');
+      return conLimite(consulta(q.order('fecha', { ascending: false, nullsFirst: false }).limit(POR_TIPO_BUSCADOR + 4))).then(function (r) {
+        return { tabla: tabla, total: r.count, filas: (r.data || []).filter(VIVO).slice(0, POR_TIPO_BUSCADOR).map(function (f) { return { hoja: tabla, fila: f }; }) };
       }, function (e) { return { tabla: tabla, filas: [], error: e }; });
     }
     function botonReintentar() {
@@ -6365,12 +6654,24 @@ function abrirBuscador() {
       var parcial = !fallidos.length ? '' : ' No se ha podido buscar en ' + fallidos.map(function (x) { return x.tabla; }).join(' ni en ') + ': puede faltar algo.';
       estado.textContent = (!todos.length ? 'No se ha encontrado nada con «' + b + '».'
         : todos.length + (todos.length === 1 ? ' documento' : ' documentos') + (lleno ? ' (los más recientes de cada tipo; escribe más para afinar)' : '')) + parcial;
+      var modo = S.mostrarComo;          // (9-dic-2026) el dato elegido en «Nombre» va delante, en negrita
       todos.forEach(function (x) {
+        var dato = modo !== 'nombre' ? valorComo(x.hoja, x.fila, modo) : '';
         // (2-dic-2026, auditoría) con la empresa del grupo: dos documentos con el mismo nombre se distinguen de un vistazo
         lista.appendChild(h('li', {}, h('button', { type: 'button', class: 'boton enlace enlace-doc buscador-resultado', onclick: function () {
           cerrarBuscador(); abrirDocumento(x.fila.id_doc, x.hoja, x.fila.empresa);
-        } }, [cajaMiniatura(x.hoja, x.fila.id_doc, x.hoja === 'tickets' ? x.fila.hash_sha256 : null), etiquetaDocumento(x.hoja, x.fila, x.fila.id_doc),
-          x.fila.empresa ? h('span', { class: 'empresa-resultado' }, texto(x.fila.empresa)) : null])));
+        } }, [cajaMiniatura(x.hoja, x.fila.id_doc, x.hoja === 'tickets' ? x.fila.hash_sha256 : null), dato ? h('b', { class: 'valor-como' }, dato + ' · ') : null,
+          etiquetaDocumento(x.hoja, x.fila, x.fila.id_doc), x.fila.empresa ? h('span', { class: 'empresa-resultado' }, texto(x.fila.empresa)) : null])));
+      });
+      // (9-dic-2026) Si hay más de los que caben, «Ver los N en Facturas/Albaranes»: abre la lista con la misma búsqueda, en todas las empresas
+      rs.forEach(function (x) {
+        if (x.tabla === 'tickets' || !x.total || x.total <= x.filas.length) return;
+        var que = campo.value.trim();
+        lista.appendChild(h('li', {}, h('button', { type: 'button', class: 'boton secundario buscador-ver-todos', 'data-tabla': x.tabla, onclick: function () {
+          cerrarBuscador();
+          var extra = { buscar: que, todasEmpresas: true, sentido: '', pagina: 1 };
+          if (S.vista === x.tabla) { Object.assign(S, extra); S.firmaDatos = null; cargar(true); } else irA(x.tabla, extra);
+        } }, 'Ver los ' + x.total + ' en ' + (x.tabla === 'facturas' ? 'Facturas' : 'Albaranes'))));
       });
       if (fallidos.length) lista.appendChild(botonReintentar());
       ponerMiniaturas(lista);
