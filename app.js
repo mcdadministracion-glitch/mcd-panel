@@ -2659,6 +2659,95 @@ function vTickets(v, d) {
   });
 }
 
+// (9-dic-2026, petición de la persona) PEDIR LA FACTURA DE UN TICKET DE COMIDA AL RESTAURANTE (pedir_factura.py,
+// supabase/pedir_factura.sql). Un Revisor elige la empresa y pulsa «Buscar su correo»; el servicio lo busca en la web y
+// prepara el mensaje; la persona VE el correo, de qué página salió y el texto, y solo entonces pulsa «Enviar» (nada sale
+// sin ese paso). Sale del buzón del programa con la foto original del ticket. La factura que contesten se cuelga del
+// TICKET (no va a ninguna empresa) y se ve aquí mismo. Todo lo que viene de la web o del documento se pinta como texto.
+var CATEGORIAS_PEDIR_FACTURA = ['Comida'];
+var EMPRESAS_FACTURA = null;      // se piden una vez por sesión
+var ESPERA_PEDIR_FACTURA = 3000, VUELTAS_PEDIR_FACTURA = 60;
+function bloquePedirFactura(t, editable, verFactura) {
+  if (t.factura_archivo_id) {
+    return h('fieldset', { class: 'seccion-ficha pedir-factura' }, [h('legend', {}, 'Factura del restaurante'),
+      h('p', { class: 'ayuda-campo' }, 'Recibida' + (t.factura_numero ? ': nº ' + texto(t.factura_numero) : '') + (t.factura_fecha ? ' del ' + fecha(t.factura_fecha) : '') +
+        '. Va con este ticket; no está en ninguna empresa.'),
+      h('button', { type: 'button', class: 'boton secundario ver-factura-ticket', onclick: function (e) { verFactura(e.currentTarget); } }, 'Ver la factura')]);
+  }
+  if (CATEGORIAS_PEDIR_FACTURA.indexOf(t.categoria) < 0 || t.estado === 'Descartado') return null;
+  var numero = null, vueltas = 0;      // la ficha se abre (y cambia secuenciaFicha) justo después de hacer este bloque
+  var zona = h('div', { class: 'pedir-factura-zona', role: 'status', 'aria-live': 'polite' }, h('p', { class: 'vacio' }, 'Mirando si ya se ha pedido…'));
+  var caja = h('fieldset', { class: 'seccion-ficha pedir-factura' }, [h('legend', {}, 'Factura del restaurante'), zona]);
+  function vivo() { return numero === secuenciaFicha; }
+  function poner(nodos) { zona.textContent = ''; [].concat(nodos).forEach(function (n) { if (n) zona.appendChild(n); }); }
+  function fallo(e) { if (vivo()) poner([h('p', { class: 'mensaje-ficha fallo' }, mensajeError(e)), h('button', { type: 'button', class: 'boton secundario', onclick: mirar }, 'Volver a intentarlo')]); }
+  function mirar() { return rpc('panel_peticion_factura', { p_id: t.id_doc }).then(function (p) { if (vivo()) pintar(p); }).catch(fallo); }
+  function esperar() {
+    if (!vivo()) return;
+    if (++vueltas > VUELTAS_PEDIR_FACTURA) { poner([h('p', { class: 'ayuda-campo' }, 'El programa del ordenador no contesta. ¿Está encendido? Vuelve a abrir el ticket más tarde.'), h('button', { type: 'button', class: 'boton secundario', onclick: function () { vueltas = 0; mirar(); } }, 'Mirar otra vez')]); return; }
+    setTimeout(function () { if (vivo()) mirar(); }, ESPERA_PEDIR_FACTURA);
+  }
+  function empezar() {
+    var eleccion = h('select', { id: 'pf-empresa' }), boton = h('button', { type: 'button', class: 'boton principal' }, 'Buscar su correo');
+    var nota = h('p', { class: 'ayuda-campo' }, 'Busca en internet el correo del restaurante y prepara un mensaje pidiendo la factura. No se envía nada hasta que lo veas y pulses «Enviar».');
+    poner([nota, h('p', { class: 'vacio' }, 'Cargando empresas…')]);
+    (EMPRESAS_FACTURA ? Promise.resolve(EMPRESAS_FACTURA) : rpc('panel_empresas_factura')).then(function (l) {
+      if (!vivo()) return;
+      EMPRESAS_FACTURA = Array.isArray(l) ? l.map(texto).filter(Boolean) : [];
+      if (!EMPRESAS_FACTURA.length) { poner([h('p', { class: 'ayuda-campo' }, 'Para pedir facturas falta poner el domicilio fiscal de las empresas en la configuración del programa (configuracion.py). Pídeselo a quien lleva el programa.')]); return; }
+      EMPRESAS_FACTURA.forEach(function (x) { eleccion.appendChild(h('option', { value: x }, x)); });
+      boton.addEventListener('click', function () {
+        boton.disabled = true;
+        rpc('panel_pedir_factura_buscar', { p_id: t.id_doc, p_empresa: eleccion.value }).then(function () { vueltas = 0; if (vivo()) { poner(h('p', { class: 'vacio' }, 'Buscando el correo del restaurante…')); esperar(); } })
+          .catch(function (e) { boton.disabled = false; fallo(e); });
+      });
+      poner([nota, h('div', { class: 'campo-ficha' }, [h('label', { for: 'pf-empresa' }, 'Factura a nombre de'), eleccion]), boton]);
+    }).catch(fallo);
+  }
+  function cancelar(p, texto2) {
+    return h('button', { type: 'button', class: 'boton secundario', onclick: async function () {
+      if (!await confirmar(texto2 || '¿Dejar de pedir esta factura?', { si: 'Sí, dejarlo' })) return;
+      rpc('panel_pedir_factura_cancelar', { p_peticion: p.id }).then(mirar).catch(fallo);
+    } }, 'Cancelar');
+  }
+  function pintar(p) {
+    if (!p || p.estado === 'Cancelada' || p.estado === 'Recibida') { if (editable) empezar(); else poner(h('p', { class: 'ayuda-campo' }, 'No se ha pedido la factura.')); return; }
+    if (p.estado === 'Buscar') { poner(h('p', { class: 'vacio' }, 'Buscando el correo del restaurante…')); esperar(); return; }
+    if (p.estado === 'Enviar' || p.estado === 'Enviando') { poner(h('p', { class: 'vacio' }, 'Enviando el correo…')); esperar(); return; }
+    if (p.estado === 'Enviado') {
+      poner([h('p', { class: 'ayuda-campo' }, 'Pedida el ' + fecha(p.enviado_en) + ' a ' + texto(p.correo) + ' (a nombre de ' + texto(p.empresa) + '). Cuando contesten con la factura, aparecerá aquí.'),
+        editable ? h('button', { type: 'button', class: 'boton secundario', onclick: empezar }, 'Pedirla otra vez') : null,
+        editable ? cancelar(p, '¿Dejar de esperar esta factura?\n\nSi luego llega, entrará como una factura normal de la empresa.') : null]);
+      return;
+    }
+    // Encontrado, Sin correo o Error: la persona ve el correo, la página y el mensaje, y decide
+    var nodos = [];
+    if (p.error) nodos.push(h('p', { class: 'mensaje-ficha fallo' }, texto(p.error)));
+    if (p.estado === 'Sin correo') nodos.push(h('p', { class: 'ayuda-campo' }, 'No se ha encontrado su correo. Si lo conoces, escríbelo abajo.'));
+    if (p.nota) nodos.push(h('p', { class: 'ayuda-campo' }, texto(p.nota)));
+    var fuente = texto(p.fuente);
+    if (fuente) nodos.push(h('p', { class: 'ayuda-campo' }, ['Sacado de: ', /^https:\/\//.test(fuente) ? h('a', { href: fuente, target: '_blank', rel: 'noopener noreferrer' }, fuente) : fuente]));
+    if (!editable) { nodos.push(h('p', { class: 'ayuda-campo' }, 'Correo: ' + (texto(p.correo) || '—'))); poner(nodos); return; }
+    var correo = h('input', { id: 'pf-correo', type: 'email', autocomplete: 'off' }); correo.value = texto(p.correo);
+    nodos.push(h('div', { class: 'campo-ficha campo-ancho' }, [h('label', { for: 'pf-correo' }, 'Correo del restaurante'), correo]));
+    if (p.mensaje) {
+      var pre = h('pre', { class: 'pf-mensaje' }, texto(p.mensaje)); pre.style.whiteSpace = 'pre-wrap'; pre.style.maxHeight = '16em'; pre.style.overflow = 'auto';
+      nodos.push(h('details', {}, [h('summary', {}, 'Ver el mensaje que se enviará (con la foto del ticket)'), pre]));
+    }
+    var enviar = h('button', { type: 'button', class: 'boton principal', onclick: async function () {
+      var c = correo.value.trim().toLowerCase();
+      if (!/^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}$/.test(c)) { correo.focus(); poner(nodos.concat([h('p', { class: 'mensaje-ficha fallo' }, 'Escribe un correo válido.')])); return; }
+      if (!await confirmar('¿Enviar la petición de factura a ' + c + '?\n\nSale del buzón del programa con la foto del ticket y los datos de ' + texto(p.empresa) + '.', { si: 'Enviar' })) return;
+      enviar.disabled = true;
+      rpc('panel_pedir_factura_enviar', { p_peticion: p.id, p_correo: c }).then(function () { vueltas = 0; if (vivo()) { poner(h('p', { class: 'vacio' }, 'Enviando el correo…')); esperar(); } })
+        .catch(function (e) { enviar.disabled = false; fallo(e); });
+    } }, 'Enviar');
+    nodos.push(h('div', { class: 'acciones-revision' }, [cancelar(p), h('button', { type: 'button', class: 'boton secundario', onclick: empezar }, 'Buscar otra vez'), enviar]));
+    poner(nodos);
+  }
+  setTimeout(function () { numero = secuenciaFicha; mirar(); }, 0);
+  return caja;
+}
 function fichaTicket(t) {
   var editable = S.rol === 'Revisor' || S.rol === 'Administrador';
   var campos = [['fecha', 'Fecha', 'date'], ['comercio', 'Comercio'], ['nif', 'NIF del comercio'], ['categoria', 'Categoría', 'cat'], ['concepto', 'Concepto'],
@@ -2679,6 +2768,7 @@ function fichaTicket(t) {
     h('section', { class: 'editor-documento' }, [h('div', { class: 'resumen-ficha' }, [h('span', { class: 'pill marca' }, t.categoria), pillEstado(t.estado)]),
       t.observaciones ? h('p', { class: 'ayuda-campo' }, t.observaciones) : null,
       bloqueTicketRepetido(t, editable),            // (23-nov-2026) «Comparar con TCK-…», como en los albaranes
+      bloquePedirFactura(t, editable, verFacturaDelTicket),   // (9-dic-2026) pedir la factura al restaurante
       t.categoria === 'Combustible' ? h('p', { class: 'ayuda-campo' }, [(t.estacion ? 'Estación: ' + t.estacion + ' · ' : '') +
         (t.empresa ? 'Empresa: ' + t.empresa : 'Fondo común: esperando la factura de la gasolinera'),
         t.empresa && t.factura_id_doc ? ' · Su factura: ' : null, t.empresa && t.factura_id_doc ? enlaceDocumento(t.factura_id_doc, 'facturas') : null]) : null,
@@ -2728,15 +2818,25 @@ function fichaTicket(t) {
     if (numero !== secuenciaFicha) return;
     crearVisor(visor, url, foto.nombre);
   }
-  (async function () {
-    var foto = await fotoDelTicket(t);
+  // (9-dic-2026) El visor enseña la foto del ticket o la factura que mandó el restaurante (se llama <ID>-FAC_…)
+  var viendoFactura = false;
+  function verFacturaDelTicket(boton) {
+    viendoFactura = !viendoFactura;
+    boton.textContent = viendoFactura ? 'Ver el ticket' : 'Ver la factura';
+    var cab = visor.parentNode && visor.parentNode.querySelector('.cab-documento h3'); if (cab) cab.textContent = viendoFactura ? 'Factura del restaurante' : 'Foto del ticket';
+    visor.textContent = ''; visor.appendChild(h('p', { class: 'vacio' }, 'Buscando…'));
+    cargarFoto(viendoFactura ? { id_doc: t.factura_archivo_id, creado_en: t.factura_recibida_en } : t);
+  }
+  function cargarFoto(cual) { (async function () {
+    var foto = await fotoDelTicket(cual);
     if (numero !== secuenciaFicha) return;
     if (foto.enWeb) return verFoto(foto);
     // Ya no está en la web: se puede traer del ordenador
     avisoEnElOrdenador(visor, foto.pedido, foto.buscar, function (traida) {
       if (numero === secuenciaFicha) verFoto(traida).catch(function () {});
     });
-  })().catch(function () { if (numero === secuenciaFicha) { visor.textContent = ''; visor.appendChild(h('p', { class: 'vacio' }, 'La foto no está disponible ahora mismo.')); } });
+  })().catch(function () { if (numero === secuenciaFicha) { visor.textContent = ''; visor.appendChild(h('p', { class: 'vacio' }, 'La foto no está disponible ahora mismo.')); } }); }
+  cargarFoto(t);
 }
 
 // ---------------------------------------------------------------------
