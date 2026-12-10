@@ -371,6 +371,11 @@
   .opciones-subir { display:flex; flex-wrap:wrap; align-items:center; gap:var(--e1) var(--e2); margin:var(--e1) 0 0; }
   .opciones-subir select, .opciones-subir input[type=text] { min-height:36px; }
   .opciones-subir .estado-paquete { color:var(--suave); font-size:var(--t-s); }
+  /* (9-dic-2026) resumen de lo dicho al subir, con «Deshacer» */
+  .resumen-subida { display:flex; align-items:center; gap:var(--e2); margin:var(--e2) 0 0; padding:var(--e2); border:1px solid var(--borde); border-radius:10px; background:var(--gris-f); }
+  .resumen-subida[hidden] { display:none; }
+  .resumen-subida .resumen-texto { flex:1; display:flex; flex-direction:column; gap:2px; margin:0; }
+  .resumen-subida .resumen-texto.exito { color:var(--ok); }
   .grupo-botones { display:inline-flex; flex-wrap:wrap; gap:var(--e05); }
   /* (27-nov-2026, plan de autonomía) Por revisar en lote: casilla de cada fila, barra de acciones y tarjetas de grupos */
   input.marca-fila { width:24px; height:24px; margin:0 var(--e1) 0 0; vertical-align:middle; cursor:pointer; accent-color:var(--marca); flex-shrink:0; }
@@ -965,6 +970,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js" integrity="sha384-GFr3yTh5lJznCbZfpTtXnwboFsxqtTQoeTZCRHhE0579KrRmlCzen5AA8ohaB5ug" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=v2462e1e"></script>
+<script src="app.js?v=vf915885"></script>
 </body>
 </html>

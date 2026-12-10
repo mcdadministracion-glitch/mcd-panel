@@ -1742,6 +1742,56 @@ async function seguirSubida(s) {
 var OPCIONES_SUBIDA = { cliente: '', otro: false, juntos: false, lote: '', cuantos: 0, ultimo: 0 };
 var CLIENTES_SUBIDA = null;                 // los nombres para elegir (se piden una vez)
 var MINUTOS_PAQUETE = 15;                   // un paquete que lleva este rato sin recibir nada se da por terminado
+// (9-dic-2026, petición de la persona: «a veces me despisto y marco la casilla que no es») Tras subir con un cliente elegido o
+// con «Van juntos», se enseña un resumen de lo dicho con «Deshacer» (panel_deshacer_subida): quita ese cliente y separa esos
+// papeles, también si el programa ya los ha leído. Solo las huellas de esta subida viajan al servidor.
+var ULTIMA_TANDA = null;                    // { archivos: [huellas], clientes: [...], juntos, hecho, texto, clase }
+function quitarOpcionesSubida() {
+  OPCIONES_SUBIDA.cliente = ''; OPCIONES_SUBIDA.otro = false; OPCIONES_SUBIDA.juntos = false; OPCIONES_SUBIDA.lote = ''; OPCIONES_SUBIDA.cuantos = 0; OPCIONES_SUBIDA.ultimo = 0;
+  var sel = document.getElementById('clienteSubir'), otro = document.getElementById('clienteOtro'), juntos = document.getElementById('juntosSubir');
+  if (sel) sel.value = ''; if (otro) { otro.value = ''; otro.hidden = true; } if (juntos) juntos.checked = false;
+  pintarOpcionesSubida();
+}
+function pintarResumenSubida() {
+  var caja = document.getElementById('resumenSubida'); if (!caja) return;
+  var t = ULTIMA_TANDA; caja.textContent = ''; caja.hidden = !t;
+  if (!t) return;
+  var n = t.archivos.length;
+  var dicho = [n + (n === 1 ? ' documento subido' : ' documentos subidos')];
+  if (t.clientes.length) dicho.push('Cliente: ' + t.clientes.join(', '));
+  if (t.juntos) dicho.push('Van juntos');
+  var cerrar = h('button', { type: 'button', class: 'aviso-cerrar', 'aria-label': 'Cerrar el resumen de la subida', title: 'Cerrar', onclick: function () { ULTIMA_TANDA = null; pintarResumenSubida(); } }, '×');
+  if (t.hecho) {
+    caja.appendChild(h('p', { class: 'resumen-texto ' + (t.clase || '') }, t.texto));
+    caja.appendChild(cerrar);
+    return;
+  }
+  var boton = h('button', { type: 'button', class: 'boton', 'data-foco': 'deshacer-subida', onclick: function () { deshacerTanda(boton); } }, 'Deshacer');
+  caja.appendChild(h('div', { class: 'resumen-texto' }, [h('b', {}, dicho.join(' · ')),
+    h('span', { class: 'sub' }, '¿Te has equivocado? «Deshacer» quita ese cliente y separa estos papeles. Los documentos se quedan subidos.')]));
+  caja.appendChild(boton);
+  caja.appendChild(cerrar);
+}
+function deshacerTanda(boton) {
+  var t = ULTIMA_TANDA; if (!t || t.hecho) return;
+  boton.disabled = true; boton.textContent = 'Deshaciendo…';
+  rpc('panel_deshacer_subida', { p_huellas: t.archivos }).then(function (r) {
+    r = r || {};
+    var partes = ['Deshecho. Los documentos siguen subidos; el cliente lo decidirá el programa (o ponlo en la ficha).'];
+    if (r.clientes_quitados) partes.push('Cliente quitado en ' + r.clientes_quitados + (r.clientes_quitados === 1 ? ' albarán.' : ' albaranes.'));
+    if (r.separados) partes.push((r.separados === 1 ? '1 papel sacado' : r.separados + ' papeles sacados') + ' del paquete.');
+    if (r.sin_tocar) partes.push(r.sin_tocar + (r.sin_tocar === 1 ? ' albarán ya tenía' : ' albaranes ya tenían') + ' otro cliente o lo cambió una persona: no se ha tocado; cámbialo en su ficha.');
+    t.hecho = true; t.clase = 'exito'; t.texto = partes.join(' ');
+    quitarOpcionesSubida();
+    pintarResumenSubida(); anunciar(t.texto);
+    var f = document.getElementById('clienteSubir'); if (f) f.focus();
+    if (r.clientes_quitados || r.separados) { S.firmaDatos = null; cargar(false); }
+  }, function (e) {
+    boton.disabled = false; boton.textContent = 'Deshacer';
+    var m = /Could not find the function/i.test(String(e && e.message || '')) ? 'Todavía no se puede deshacer desde aquí (falta poner al día la base de datos). Cámbialo en la ficha de cada albarán.' : 'No se ha podido deshacer: ' + mensajeError(e);
+    avisar(m);
+  });
+}
 function loteNuevo() {
   var a = new Uint8Array(8); crypto.getRandomValues(a);
   return 'p' + Date.now().toString(36) + '-' + Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
@@ -1798,6 +1848,7 @@ var TIPOS_SUBIDA = '.pdf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,
 function puedeSubir() { return S.rol === 'Revisor' || S.rol === 'Administrador'; }
 async function subirArchivos(ficheros) {
     if (!puedeSubir()) return;               // (19-nov-2026) un Lector o alguien sin sesión no sube nada; la base de datos también lo impide
+    var tanda = { archivos: [], clientes: [], juntos: false };      // (9-dic-2026) lo dicho al subir, para poder deshacerlo
     for (var f of ficheros) {
       // La base de datos solo admite nombres sin caracteres de control ni de cambio de sentido y de 200 letras como
       // mucho (panel.sql, entrada_subir): se cambian por _ y un nombre larguísimo se acorta sin perder la extensión
@@ -1817,6 +1868,7 @@ async function subirArchivos(ficheros) {
         if (loteSubida || clienteSubida) {
           try {
             await rpc('panel_registrar_subida', { p_huella: s.huella, p_lote: loteSubida || null, p_cliente: clienteSubida || null });
+            s.dicho = { cliente: clienteSubida || '', juntos: !!loteSubida };
             if (loteSubida) { OPCIONES_SUBIDA.cuantos++; OPCIONES_SUBIDA.ultimo = Date.now(); pintarOpcionesSubida(); }
             if (clienteSubida && CLIENTES_SUBIDA && !CLIENTES_SUBIDA.some(function (c) { return c.toLowerCase() === clienteSubida.toLowerCase(); })) CLIENTES_SUBIDA.push(clienteSubida);
           } catch (e) {
@@ -1828,6 +1880,11 @@ async function subirArchivos(ficheros) {
         s.texto = 'Subiendo…'; pintarSubidas();
         var r = await sb.storage.from('entrada').upload(Date.now() + '_' + nombre, f, { contentType: f.type || 'application/octet-stream', upsert: false });
         if (r.error) throw r.error;
+        if (s.dicho) {
+          tanda.archivos.push(s.huella);
+          if (s.dicho.cliente && tanda.clientes.indexOf(s.dicho.cliente) < 0) tanda.clientes.push(s.dicho.cliente);
+          if (s.dicho.juntos) tanda.juntos = true;
+        }
         if (/\.zip$/i.test(nombre)) { s.clase = 'exito'; s.texto = 'ZIP enviado: sus documentos aparecerán en Últimos documentos en un par de minutos.'; pintarSubidas(); continue; }
         s.texto = 'Subido. Esperando a que el servicio lo recoja…'; pintarSubidas();
         seguirSubida(s);
@@ -1839,6 +1896,7 @@ async function subirArchivos(ficheros) {
         pintarSubidas();
       }
     }
+    if (tanda.archivos.length) { ULTIMA_TANDA = tanda; pintarResumenSubida(); }
 }
 // Subir desde cualquier sección: botón "Subir" del menú y arrastrar archivos encima de la página
 function prepararSubidaGlobal() {
@@ -1890,8 +1948,10 @@ function tarjetaSubir() {
     h('div', { class: 'fila-subir' }, [h('div', {}, [h('h2', { id: 'tituloSubir' }, 'Subir documentos'),
       h('p', { class: 'sub' }, 'Facturas, albaranes, tickets o tablas de precios. Arrástralos a la página o elige cómo; cada uno va solo a su sección.')]), botones]),
     cajaOpcionesSubida(), archivo, camara, lista,
+    h('div', { class: 'resumen-subida', id: 'resumenSubida', role: 'group', 'aria-label': 'Lo dicho en la última subida', hidden: 'hidden' }),
     h('div', { class: 'pie-subir' }, [h('span', {}, 'PDF, fotos, Word, Excel, XML o ZIP, hasta 15 MB. Fotos de frente, con luz y el papel entero.'), procesar, estado])]);
   setTimeout(pintarSubidas, 0);
+  setTimeout(pintarResumenSubida, 0);
   return tarjeta;
 }
 
@@ -3000,7 +3060,7 @@ function tarjetaEmpresasNuevas(v, lista) {
     var casillas = [];
     var listaEmpresas = h('ul', { class: 'lista-lote' }, orden.map(function (k, i) {
       var e = empresas[k], sueltas = e.facturas.filter(function (f) { return !f.otros.length; });
-      var casilla = h('input', { type: 'checkbox', id: 'empresaNueva' + i, disabled: sueltas.length ? null : 'disabled' });
+      var casilla = h('input', { type: 'checkbox', id: 'empresaNueva' + i, disabled: sueltas.length ? null : 'disabled', 'aria-describedby': sueltas.length ? null : 'porQueNo' + i });
       var item = h('li', {});
       casillas.push([casilla, sueltas, item]);
       return item;
@@ -3009,13 +3069,17 @@ function tarjetaEmpresasNuevas(v, lista) {
       var e = empresas[k], casilla = casillas[i][0], item = casillas[i][2];
       [
         h('label', { class: 'empresa-nueva', for: 'empresaNueva' + i }, [casilla, h('b', {}, e.nombre), ' · ' + (e.facturas.length === 1 ? '1 factura' : e.facturas.length + ' facturas')]),
+        // (9-dic-2026, la persona no entendía por qué no se podía marcar) se dice por qué la casilla está apagada
+        casillas[i][1].length ? null : h('p', { class: 'nota-lote no-marcable', id: 'porQueNo' + i },
+          'No se puede marcar aquí: ' + (e.facturas.length === 1 ? 'su factura lleva' : 'todas sus facturas llevan') +
+          ' otro aviso. Ábrela, corrige o comprueba ese aviso y dale a «Marcar revisado».'),
         h('ul', {}, e.facturas.map(function (f) {
           var x = f.x;
           return h('li', {}, [
             documentoDeGrupo('facturas', { num_factura: x.numero, fecha: x.fecha, total: x.total, nombre: x.nombre, empresa: x.empresa }, x.id, x.empresa), ' · ' + x.empresa + ' ',
             f.otros.length ? h('span', { class: 'pill aviso' }, 'Se queda por revisar') : h('span', { class: 'pill ok' }, 'Se da por revisada'),
             f.otros.length ? h('span', { class: 'nota-lote' }, ' Lleva además: ' + f.otros.join('; ')) : null]);
-        }))].forEach(function (hijo) { item.appendChild(hijo); });
+        }))].forEach(function (hijo) { if (hijo) item.appendChild(hijo); });
     });
     var estado = h('span', { class: 'lote-estado', role: 'status' });
     var hacer = h('button', { type: 'button', class: 'boton revisar', id: 'aceptarEmpresasNuevas', onclick: async function () {
