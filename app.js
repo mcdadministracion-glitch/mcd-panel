@@ -1600,7 +1600,9 @@ function vInicio(v, d) {
   v.appendChild(h('p', { class: 'linea-servicio' }, s.conocido ? [
     h('span', { class: 'punto ' + (vivo ? 'ok' : 'error') }), vivo ? 'Servicio en marcha' : 'Servicio parado (¿está encendido el ordenador?)',
     ' · última señal ' + hora(s.latido), ' · Gmail ' + (s.gmail_conectado ? 'conectado' : 'desconectado'),
-    s.ultima_vuelta ? ' · última vuelta ' + hora(s.ultima_vuelta.hora) : ''
+    s.ultima_vuelta ? ' · última vuelta ' + hora(s.ultima_vuelta.hora) : '',
+    // (10-dic-2026, «que no sea tan alarmante») sin saldo en la IA: en pausa, sin rojo
+    s.ultima_vuelta && s.ultima_vuelta.pausa === 'saldo' ? h('span', { class: 'pausa-saldo' }, ' · Lectura en pausa hasta que haya saldo en la IA: lo nuevo espera y se leerá solo') : null
   ] : 'El servicio aún no ha enviado su estado.'));
   if (S.rol === 'Administrador') lineaCopias(v);
 }
