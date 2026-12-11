@@ -424,6 +424,11 @@ async function consultaTodo(crear, maximo) {
 // Estado de la pantalla
 // ---------------------------------------------------------------------
 var EMPRESAS = [];
+// (11-dic-2026, petición de la persona) «Empresas varias»: facturas que no son de ninguna empresa del grupo. Es la única que
+// llega sin CIF. Se ve en su propio botón de Facturas y NO cuenta en «Todas», en los totales de Inicio, en Vencimientos ni en
+// Combustible. Al buscar sí sale (la columna Empresa lo dice). '' = no hay.
+var VARIAS = '';
+function empresasPropias() { return EMPRESAS.filter(function (e) { return e !== VARIAS; }); }
 var S = { vista: 'inicio', todoPor: 'subida', todoDias: 7, empresa: null, todasEmpresas: true, buscar: '', filtro: 'Activos', periodo: '', periodoComb: 'mes', periodoTck: '', estadoTck: '', catTck: 'comidas', gasTck: 'nieves', tablaComb: '', sentido: 'recibidos', pagina: 1, carpeta: '', mes: mesActual(), datos: null, pendientes: 0, rol: null, usuario: null, denegado: false,
   periodoHis: 'mes', tipoHis: 'cambios', usuarioHis: '', empresaHis: '', buscarCam: '', conIva: false };
 // (9-dic-2026, petición de la persona) Cómo se ven los documentos en las listas: en LISTA o en MINIATURAS (los documentos en
@@ -556,6 +561,7 @@ function consultaLista(f) {
   var tabla = f.tabla, campo = tabla === 'facturas' ? 'estado' : 'estado_factura';
   var q = sb.from(tabla).select('*', { count: 'exact' });
   if (f.empresa) q = q.eq('empresa', f.empresa);
+  else if (VARIAS && !limpiarBusqueda(f.buscar || '')) q = q.neq('empresa', VARIAS);
   if (f.sentido) q = q.eq(tabla === 'facturas' ? 'tipo_factura' : 'tipo_albaran', valorSentido(tabla, f.sentido));
   // Albaranes: los anexos de un pack van dentro de su principal, no como filas sueltas. Al buscar sí salen,
   // para que el número de un anexo encuentre su pack.
@@ -1033,6 +1039,7 @@ function irA(vista, extra) {
   S.focoPendiente = null; S.enfocarTitulo = true; S.firmaDatos = null;
   S.vista = vista; S.buscar = ''; S.cliente = ''; S.filtro = ['facturas', 'albaranes'].indexOf(vista) >= 0 ? 'Activos' : ''; S.pagina = 1; S.motivo = ''; S.empresaRev = ''; S.marcados = {};
   if (extra) Object.assign(S, extra);
+  if (VARIAS && S.empresa === VARIAS && vista !== 'facturas') { S.empresa = empresasPropias()[0] || null; S.todasEmpresas = true; }
   pintarMenu(); cargar(true);
   window.scrollTo(0, 0);
   apuntarNav(false);
@@ -1040,7 +1047,9 @@ function irA(vista, extra) {
 function pintarCabecera(ini) {
   var u = ini.usuario || {}, s = ini.servicio || {};
   var btnBuscar = document.getElementById('btnBuscar'); if (btnBuscar) btnBuscar.hidden = false;      // (30-nov-2026) el buscador general, ya con sesión
+  VARIAS = (ini.empresas.filter(function (e) { return !e.cif; })[0] || {}).nombre || '';
   EMPRESAS = ini.empresas.map(function (e) { return e.nombre; });
+  if (VARIAS) EMPRESAS = empresasPropias().concat(VARIAS);      // siempre la última
   if (EMPRESAS.indexOf(S.empresa) < 0) S.empresa = EMPRESAS[0] || null;
   S.rol = u.rol; S.usuario = u; S.secciones = ini.misSecciones || null;
   var cont = document.getElementById('usuario'); cont.textContent = '';
@@ -1483,7 +1492,7 @@ function pintar() {
 // ---------------------------------------------------------------------
 function vInicio(v, d) {
   var s = d.servicio || {};
-  function sumar(campo) { return d.empresas.reduce(function (n, e) { return n + Number(e[campo] || 0); }, 0); }
+  function sumar(campo) { return d.empresas.reduce(function (n, e) { return n + (VARIAS && e.nombre === VARIAS && campo !== 'documentosConAvisos' ? 0 : Number(e[campo] || 0)); }, 0); }
   function cuantos(n, uno, varios) { return n + ' ' + (n === 1 ? uno : varios); }
   // (3-dic-2026, prototipo de diseño: jerarquía, espacio y grupos como en Apple; una sola acción dominante)
   // 1) Lo único importante al entrar: lo que hay por revisar. La cifra sale UNA vez (antes: título, señal amarilla gigante,
@@ -1530,13 +1539,13 @@ function vInicio(v, d) {
   columnas.appendChild(izquierda); columnas.appendChild(derecha); v.appendChild(columnas);
 
   // 4a) Empresas: una lista agrupada; «por revisar» de cada una es un enlace discreto, no otro contador amarillo
-  izquierda.appendChild(h('section', { class: 'bloque grupo-lista' }, [h('h2', { class: 'rotulo-grupo' }, 'Empresas'), h('div', { class: 'lista-empresas' }, d.empresas.map(function (e) {
+  izquierda.appendChild(h('section', { class: 'bloque grupo-lista' }, [h('h2', { class: 'rotulo-grupo' }, 'Empresas'), h('div', { class: 'lista-empresas' }, d.empresas.slice().sort(function (a, b) { return (a.nombre === VARIAS) - (b.nombre === VARIAS); }).map(function (e) {
     return h('div', { class: 'empresa-fila' }, [
-      h('div', { class: 'empresa-nombre' }, [h('b', {}, e.nombre), /^(\d{8}|[XYZ]\d{7})[A-Z]$/i.test(e.cif || '') ? h('span', { class: 'sub' }, 'Persona') : e.cif ? h('span', { class: 'sub' }, 'CIF ' + e.cif) : null]),
+      h('div', { class: 'empresa-nombre' }, [h('b', {}, e.nombre), /^(\d{8}|[XYZ]\d{7})[A-Z]$/i.test(e.cif || '') ? h('span', { class: 'sub' }, 'Persona') : h('span', { class: 'sub' }, e.cif ? 'CIF ' + e.cif : 'Facturas que no son de vuestras empresas')]),
       h('div', { class: 'empresa-datos' }, [
         // (23-nov-2026, accesibilidad) cada botón dice de qué empresa es («20 facturas de JR»): antes había varios «20 facturas» iguales
         h('button', { type: 'button', class: 'dato', 'aria-label': (e.facturas || 0) + ' facturas de ' + e.nombre, 'data-foco': 'emp-fac-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('facturas'); } }, [h('b', {}, String(e.facturas || 0)), ' facturas']),
-        h('button', { type: 'button', class: 'dato', 'aria-label': (e.albaranes || 0) + ' albaranes de ' + e.nombre, 'data-foco': 'emp-alb-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('albaranes'); } }, [h('b', {}, String(e.albaranes || 0)), ' albaranes']),
+        VARIAS && e.nombre === VARIAS ? null : h('button', { type: 'button', class: 'dato', 'aria-label': (e.albaranes || 0) + ' albaranes de ' + e.nombre, 'data-foco': 'emp-alb-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('albaranes'); } }, [h('b', {}, String(e.albaranes || 0)), ' albaranes']),
         Number(e.documentosConAvisos) && verRevision ? h('button', { type: 'button', class: 'dato aviso', 'aria-label': e.documentosConAvisos + ' por revisar de ' + e.nombre, 'data-foco': 'emp-rev-' + e.nombre, onclick: function () { irA('revision', { empresaRev: e.nombre }); } }, [h('b', {}, String(e.documentosConAvisos)), ' por revisar']) : null])]);
   }))]));
 
@@ -1962,7 +1971,7 @@ function tarjetaSubir() {
 // ---------------------------------------------------------------------
 function barraFiltros(v, d, opcionesEstado) {
   // (23-nov-2026, accesibilidad) data-foco: cada control de la barra tiene una clave para devolverle el foco al repintar (ver pintar)
-  var empresas = h('div', { class: 'segmentos', role: 'group', 'aria-label': 'Empresa' }, [null].concat(EMPRESAS).map(function (e) {
+  var empresas = h('div', { class: 'segmentos', role: 'group', 'aria-label': 'Empresa' }, [null].concat(S.vista === 'facturas' ? EMPRESAS : empresasPropias()).map(function (e) {
     var activo = e === null ? S.todasEmpresas : !S.todasEmpresas && S.empresa === e;
     return h('button', { type: 'button', class: activo ? 'activo' : '', 'aria-pressed': activo ? 'true' : 'false', 'data-foco': 'seg-empresa-' + (e || 'todas'), onclick: function () {
       if (activo) return;
@@ -2368,7 +2377,7 @@ function eurosLitro(v) { return v === null || v === undefined || v === '' ? '—
 function litros(v) { return v === null || v === undefined ? '—' : Number(v).toLocaleString('es-ES', { maximumFractionDigits: 2 }) + ' l'; }
 
 function vCombustible(v, d) {
-  var empresas = h('div', { class: 'segmentos', role: 'group', 'aria-label': 'Empresa' }, [null].concat(EMPRESAS).map(function (e) {
+  var empresas = h('div', { class: 'segmentos', role: 'group', 'aria-label': 'Empresa' }, [null].concat(empresasPropias()).map(function (e) {
     var activo = e === null ? S.todasEmpresas : !S.todasEmpresas && S.empresa === e;
     return h('button', { type: 'button', class: activo ? 'activo' : '', 'aria-pressed': activo ? 'true' : 'false', 'data-foco': 'seg-empresa-' + (e || 'todas'), onclick: function () {
       if (activo) return; S.todasEmpresas = e === null; if (e !== null) S.empresa = e; cargar(true);
@@ -4464,7 +4473,7 @@ function abrirDudosas() {
   }).catch(function (e) { if (numero === secuenciaFicha) abrirModal('No se han podido cargar', h('p', {}, mensajeError(e))); });
 }
 function vNegocio(v, d) {
-  var empresa = h('select', { 'aria-label': 'Empresa', 'data-foco': 'neg-empresa' }, EMPRESAS.map(function (e) { return h('option', { value: e }, e); })); empresa.value = S.empresa;
+  var empresa = h('select', { 'aria-label': 'Empresa', 'data-foco': 'neg-empresa' }, empresasPropias().map(function (e) { return h('option', { value: e }, e); })); empresa.value = S.empresa;
   var mes = h('input', { type: 'month', 'aria-label': 'Mes', 'data-foco': 'neg-mes', placeholder: 'AAAA-MM', pattern: '\\d{4}-\\d{2}' }); mes.value = S.mes;
   // (23-nov-2026, accesibilidad) la empresa y el mes llevan su nombre escrito encima (antes solo lo sabía el lector de pantalla)
   v.appendChild(h('div', { class: 'barra' }, [h('label', { class: 'campo-corto' }, ['Empresa', empresa]), h('label', { class: 'campo-corto' }, ['Mes (AAAA-MM)', mes]),
