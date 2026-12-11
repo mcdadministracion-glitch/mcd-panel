@@ -1532,7 +1532,7 @@ function vInicio(v, d) {
   // 4a) Empresas: una lista agrupada; «por revisar» de cada una es un enlace discreto, no otro contador amarillo
   izquierda.appendChild(h('section', { class: 'bloque grupo-lista' }, [h('h2', { class: 'rotulo-grupo' }, 'Empresas'), h('div', { class: 'lista-empresas' }, d.empresas.map(function (e) {
     return h('div', { class: 'empresa-fila' }, [
-      h('div', { class: 'empresa-nombre' }, [h('b', {}, e.nombre), e.cif ? h('span', { class: 'sub' }, 'CIF ' + e.cif) : null]),
+      h('div', { class: 'empresa-nombre' }, [h('b', {}, e.nombre), /^(\d{8}|[XYZ]\d{7})[A-Z]$/i.test(e.cif || '') ? h('span', { class: 'sub' }, 'Persona') : e.cif ? h('span', { class: 'sub' }, 'CIF ' + e.cif) : null]),
       h('div', { class: 'empresa-datos' }, [
         // (23-nov-2026, accesibilidad) cada botón dice de qué empresa es («20 facturas de JR»): antes había varios «20 facturas» iguales
         h('button', { type: 'button', class: 'dato', 'aria-label': (e.facturas || 0) + ' facturas de ' + e.nombre, 'data-foco': 'emp-fac-' + e.nombre, onclick: function () { S.empresa = e.nombre; S.todasEmpresas = false; irA('facturas'); } }, [h('b', {}, String(e.facturas || 0)), ' facturas']),
